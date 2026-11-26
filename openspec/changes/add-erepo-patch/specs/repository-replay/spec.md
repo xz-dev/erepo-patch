@@ -5,7 +5,7 @@ Apply temporary patches to the right synchronized repository without guessing pa
 ## ADDED Requirements
 
 ### Requirement: Apply scoped entries after Portage synchronization or on demand
-`erepo-patch apply [all|repo]` SHALL default to all repositories with registrations. A named scope SHALL affect only that canonical repository. The distribution SHALL supply an executable Portage post-sync hook; `erepo-patch sync` SHALL invoke `emerge --sync` and arrange exactly one replay following successful synchronization, even when the supplied hook is installed. Manual and automatic replay SHALL resolve target locations from Portage rather than assuming `/var/db/repos/`.
+`erepo-patch apply [all|repo]` SHALL default to all repositories with registrations. A named scope SHALL affect only that canonical repository. The distribution SHALL supply an executable global hook, `/etc/portage/postsync.d/10-erepo-patch`. For a native Portage invocation the hook SHALL attempt normal `apply all` whenever Portage calls it, even after a failed or mixed sync: invocation is not evidence of success and normal checks still apply. `erepo-patch sync` SHALL invoke `emerge --sync` and arrange exactly one replay only when that process exits successfully, even when the supplied hook is installed. Manual and automatic replay SHALL resolve target locations from Portage rather than assuming `/var/db/repos/`.
 
 #### Scenario: Nonstandard repository path
 - **WHEN** Portage reports `/srv/repos/zh` for `gentoo-zh` and a user runs `erepo-patch apply gentoozh`
@@ -14,6 +14,10 @@ Apply temporary patches to the right synchronized repository without guessing pa
 #### Scenario: Native sync and wrapper
 - **WHEN** the user runs native `emerge --sync` with the supplied hook, or uses `erepo-patch sync` with the hook installed
 - **THEN** a successful sync triggers one logical replay, not one via the hook plus another via the wrapper
+
+#### Scenario: Failed sync through the native command or wrapper
+- **WHEN** Portage calls the native global hook during a failed or partially failed `emerge --sync`
+- **THEN** the hook attempts normal replay against the current repositories; the corresponding wrapper invocation instead reports the nonzero exit status and does not replay
 
 ### Requirement: Replay author subscriptions across all member states
 Each scoped `apply`, including the hook path, SHALL enumerate all pages for each selected author subscription before replaying its members. Open, closed-unmerged and merged members SHALL all be considered: closing alone SHALL NOT suspend an author-selected PR. A merged change proven present in the clean target SHALL NOT be applied again; otherwise it SHALL be attempted under the usual baseline, lifecycle checks on explicitly linked issues, and patch safety rules. Members absent from the new complete set SHALL no longer be replayed through this selector. A failed enumeration SHALL NOT trigger partial replay for the subscription. Equivalent member patches selected multiple times SHALL NOT be applied twice, and membership SHALL NOT acknowledge a state change on an independent direct registration.
