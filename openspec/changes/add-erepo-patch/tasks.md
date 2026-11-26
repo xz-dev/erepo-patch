@@ -1,8 +1,8 @@
 ## 1. Deliver the first offline CLI slice
 
 - [x] 1.1 Package the Python 3 CLI with `pyproject.toml`, an `erepo-patch` entry point and an MIT `LICENSE`; build a wheel, install in a fresh temporary environment and run its help from outside the checkout.
-- [ ] 1.2 Implement repository selection via Portage and the dedicated alias, protected per-repo patch copies keyed by case-sensitive basename, and stable IDs; verify registration from a nonstandard path, delete the source and assert no original directory is stored. Test an extensionless file, alias-normalized duplicate rejection without overwrite, and the same name in two different repositories.
-- [ ] 1.3 Implement strict local registration and first `apply` on an isolated Git repo; verify unrelated commits pass, a touched-file commit that restores the original bytes conflicts, and removing then registering a replacement captures a fresh target snapshot. Test invalid input bytes can be registered and fail on `apply`, and a target change between registration and first replay is detected.
+- [x] 1.2 Implement repository selection via Portage and the dedicated alias, protected per-repo patch copies keyed by case-sensitive basename, and stable IDs; verify registration from a nonstandard path, delete the source and assert no original directory is stored. Test an extensionless file, alias-normalized duplicate rejection without overwrite, and the same name in two different repositories.
+- [x] 1.3 Implement strict local registration and first `apply` on an isolated Git repo; verify unrelated commits pass, a touched-file commit that restores the original bytes conflicts, and removing then registering a replacement captures a fresh target snapshot. Test invalid input bytes can be registered and fail on `apply`, and a target change between registration and first replay is detected.
 
 ## 2. Resolve remote patch sources
 

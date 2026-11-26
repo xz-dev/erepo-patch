@@ -1,4 +1,5 @@
 .pi/
+.serena/
 .venv/
 __pycache__/
 *.egg-info/
