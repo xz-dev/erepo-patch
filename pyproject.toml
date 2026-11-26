@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "erepo-patch"
+version = "0.1.0"
+description = "Replay pull requests and local patches after Gentoo Portage sync"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.scripts]
+erepo-patch = "erepo_patch.cli:main"
