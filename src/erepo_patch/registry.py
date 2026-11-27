@@ -1,6 +1,6 @@
 """Protected, serialized registration state and managed patch copies."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 import json
 import os
@@ -38,6 +38,7 @@ class Registry:
         self.path = path
         self.index = path / "registry.json"
         self.entries: list[dict] = []
+        self.queues: dict = {}
 
     @contextmanager
     def lock(self):
@@ -50,16 +51,53 @@ class Registry:
                 if document.get("version") != 1 or not isinstance(document.get("entries"), list):
                     raise PatchError("invalid_state", "Unsupported registry format")
                 self.entries = document["entries"]
+                self.queues = document.get("queues", {})
             else:
                 self.entries = []
+                self.queues = {}
             yield self
 
+    def replay_records(self):
+        for entry in self.entries:
+            if entry["kind"] == "author":
+                members = entry.get("members", {})
+                yield from (members[key] for key in sorted(members, key=int))
+            else:
+                yield entry
+
     def save(self) -> None:
+        document = {"version": 1, "entries": self.entries}
+        if self.queues:
+            document["queues"] = self.queues
         with atomic_file(self.index) as stream:
-            stream.write(json.dumps({"version": 1, "entries": self.entries}, indent=2).encode() + b"\n")
+            stream.write(json.dumps(document, indent=2).encode() + b"\n")
 
     def patch_path(self, entry: dict) -> Path:
-        return self.path / "patches" / entry["repo"] / entry["name"]
+        patches = self.path / "patches"
+        if entry.get("copy"):
+            return patches / ".versions" / entry["repo"] / entry["copy"] / entry["name"]
+        return patches / entry["repo"] / entry["name"]
+
+    def discard_copy(self, entry: dict) -> None:
+        path = self.patch_path(entry)
+        path.unlink(missing_ok=True)
+        if entry.get("copy"):
+            with suppress(OSError):
+                path.parent.rmdir()
+
+    def put(self, existing: dict | None, entry: dict) -> dict:
+        index = self.entries.index(existing) if existing is not None else None
+        if index is not None:
+            self.entries.pop(index)
+        self.entries.append(entry)
+        try:
+            self.save()
+        except (OSError, ValueError):
+            self.entries.pop()
+            if index is not None:
+                self.entries.insert(index, existing)
+            raise
+        return entry
 
     def remove(self, entry_id: str) -> dict:
         entry = next((entry for entry in self.entries if entry["id"] == entry_id), None)
@@ -68,19 +106,46 @@ class Registry:
         self.entries.remove(entry)
         self.save()
         if entry["kind"] == "local":
-            self.patch_path(entry).unlink(missing_ok=True)
+            self.discard_copy(entry)
         return entry
 
-    def add_local(self, repository: str, source: Path, *, baseline: str | None, **options) -> dict:
+    def remote_entry(self, repository: str, remote: dict) -> dict | None:
+        identity = {key: value for key, value in remote.items() if key != "login"}
+        return next((e for e in self.entries if e["repo"] == repository
+                     and {k: v for k, v in e.get("remote", {}).items() if k != "login"} == identity), None)
+
+    @staticmethod
+    def require_force(existing: dict | None, force: bool, code="duplicate_registration") -> None:
+        if existing is not None and not force:
+            raise PatchError(code, f"{existing['repo']} already registers {existing['name']!r}; use add --force to refresh it")
+
+    def add_remote(self, repository: str, *, name: str, remote: dict, force: bool = False, **options) -> dict:
+        existing = self.remote_entry(repository, remote)
+        self.require_force(existing, force)
+        kind = "author" if "author_id" in remote else "commit" if remote.get("commit") else "pull"
+        entry = dict(existing or {}, id=existing["id"] if existing else uuid4().hex, repo=repository,
+                     kind=kind, name=name, remote=remote, **options)
+        return self.put(existing, entry)
+
+    def local_entry(self, repository: str, name: str) -> dict | None:
+        return next((entry for entry in self.entries if entry["kind"] == "local"
+                     and (entry["repo"], entry["name"]) == (repository, name)), None)
+
+    def add_local(self, repository: str, source: Path, *, baseline: str | None, force: bool = False, **options) -> dict:
         name = source.name
         if name in {"", ".", ".."}:
             raise PatchError("invalid_source", "A local source must have a filename")
-        if any(e["kind"] == "local" and (e["repo"], e["name"]) == (repository, name) for e in self.entries):
-            raise PatchError("duplicate_patch", f"{repository} already has a local patch named {name!r}")
-        entry = dict(id=uuid4().hex, repo=repository, kind="local", name=name, baseline=baseline, **options)
+        existing = self.local_entry(repository, name)
+        self.require_force(existing, force, "duplicate_patch")
+        entry = dict(existing or {}, id=existing["id"] if existing else uuid4().hex, repo=repository,
+                     kind="local", name=name, baseline=baseline, **options)
+        if existing:
+            entry["copy"] = uuid4().hex
         destination = self.patch_path(entry)
-        private_dir(destination.parent.parent)
-        private_dir(destination.parent)
+        parent = self.path
+        for part in destination.parent.relative_to(parent).parts:
+            parent /= part
+            private_dir(parent)
         try:
             fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as original:
@@ -88,13 +153,20 @@ class Registry:
                     raise PatchError("invalid_source", f"{name!r} is not a readable regular file")
                 with atomic_file(destination) as stream:
                     shutil.copyfileobj(original, stream)
-        except OSError as error:
+        except (OSError, PatchError) as error:
+            if existing:
+                with suppress(OSError):
+                    self.discard_copy(entry)
+            if isinstance(error, PatchError):
+                raise
             raise PatchError("source_io", f"Cannot copy {name!r}: {error.strerror}") from error
         try:
-            self.entries.append(entry)
-            self.save()
-        except OSError:
-            self.entries.pop()
-            destination.unlink(missing_ok=True)
+            self.put(existing, entry)
+        except (OSError, ValueError):
+            with suppress(OSError):
+                self.discard_copy(entry)
             raise
+        if existing:
+            with suppress(OSError):
+                self.discard_copy(existing)
         return entry

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Portage invokes this with no repository name or sync status.
+exec erepo-patch _post-sync
