@@ -5,7 +5,7 @@ A Gentoo user who needs an unmerged ebuild change must reapply it after Portage 
 ## What Changes
 
 - Introduce `erepo-patch`, a Python 3 CLI for registering a GitHub PR, GitLab MR, Codeberg PR, individual commit, or copied local patch against a Portage repository.
-- Store copied local patches by case-preserved filename, unique within the target repository; do not retain the source directory or require a patch extension. Persist optional GNU `patch` matching arguments on any registration for subsequent replays.
+- Store copied local patches by case-preserved filename, unique within the target repository; do not retain the source directory or require a patch extension. Require `add --force` to refresh any existing registration without changing its ID, and replay each repository in registration order with refreshed entries moved to the end. Persist optional GNU `patch` matching arguments on any registration for subsequent replays.
 - Subscribe to one forge login's PRs in the selected repository with `add PR/user/<login>`. Discover every state without requiring credentials, announce membership and state changes before replay, and keep strict baseline checks. Match shorthand keywords case-insensitively while preserving URLs and paths.
 - Apply registrations manually or after `emerge --sync`, using per-file commit baselines by default. Let users explicitly relax baseline checks with `--live` without changing which patch is fetched.
 - Distinguish file conflicts, upstream state changes, actual patch failures, and merged entries eligible for cleanup. Report new PR commits and linked issue comments once per observed update.

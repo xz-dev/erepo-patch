@@ -5,32 +5,36 @@ Let Gentoo users keep track of temporary repository patches without confusing a 
 ## ADDED Requirements
 
 ### Requirement: Register a source for a Portage repository
-The CLI SHALL accept `erepo-patch [repo] add <source> [--live] [--watch|--no-watch] [--link <issue-url>] [--patch-args='<options>']`. The omitted repository SHALL be `gentoo-zh`; `gentoozh` SHALL be an explicit alias for that name, not a general normalization rule. Successful registration SHALL return a stable entry ID. Re-adding the same remote source or author subscription for the same repository SHALL refresh the existing registration instead of duplicating it. Local files use the no-overwrite rule below.
+The CLI SHALL accept `erepo-patch [repo] add <source> [--live] [--watch|--no-watch] [--link <issue-url>] [--patch-args='<options>'] [--force]`. The omitted repository SHALL be `gentoo-zh`; `gentoozh` SHALL be an explicit alias for that name, not a general normalization rule. Successful registration SHALL return a stable entry ID. Re-adding the same entry without `--force` SHALL fail with a duplicate error and leave its data unchanged. With `--force` it SHALL refresh the existing entry and preserve its ID and last-success evidence, and move it to the end of the target repository's apply order. A failed refresh SHALL leave its position unchanged. It SHALL NOT write to the target repository or weaken replay safeguards.
 
 #### Scenario: Shorthand for the default repository
 - **WHEN** a user adds `PR#123` and later runs `gentoozh add https://github.com/gentoo-zh/overlay/pull/123`
-- **THEN** both refer to one entry targeting `gentoo-zh` and the second command refreshes it
+- **THEN** both refer to one entry targeting `gentoo-zh`; the second command fails without changing the record, and succeeds as a refresh with `--force`
 
 #### Scenario: Source hosted elsewhere
 - **WHEN** a user explicitly selects a configured local repository and supplies a full source URL from GitHub, GitLab, or Codeberg
 - **THEN** the URL identifies the upstream source, not a replacement for the selected local destination
 
 ### Requirement: Case-insensitive shorthand, literal payloads
-The CLI SHALL recognize shorthand keywords in `add` source arguments without regard to ASCII case and display them in canonical form (e.g. `PR#123`, `PR/user/<login>`). This applies to recognized keywords such as `PR`, `user`, and `issue` wherever the grammar accepts them; it does not introduce an issue as a patch source. URLs, local paths and opaque identifiers SHALL NOT be lowercased. Author logins SHALL use the forge's identity and canonical display spelling.
+The CLI SHALL recognize shorthand keywords in `add` source arguments without regard to ASCII case and display them in canonical form (e.g. `PR#123`, `PR/user/<login>`). This applies to recognized keywords such as `PR`, `user`, and `issue` wherever the grammar accepts them; it does not introduce an issue as a patch source. URLs, local paths and opaque identifiers SHALL NOT be lowercased. For author selectors the CLI SHALL send the login unchanged and require an exact case-sensitive match against the forge's returned login. It SHALL reject a case mismatch even if the forge resolves it, without registering the author.
 
 #### Scenario: Equivalent shorthand without damaging case-sensitive inputs
 - **WHEN** a user enters `pR#123`, `Pr/uSeR/Alice`, `./Fix.patch` or an HTTPS URL with a mixed-case path
 - **THEN** the first two use the canonical selectors `PR#123` and `PR/user/<canonical-login>`; the file is opened as `./Fix.patch` but registered as `Fix.patch`, and the URL retains its path spelling
+
+#### Scenario: Forge accepts an inexact login
+- **WHEN** the user enters `pR/UsEr/alice` and the forge returns the account login `Alice`
+- **THEN** the CLI sends `alice` unchanged, reports the mismatch, and creates no registration. With `pR/UsEr/Alice` it registers and displays `PR/user/Alice`
 
 ### Requirement: Subscribe to all PRs by one author in one repository
 `add PR/user/<login>` SHALL register a persistent selector for PRs (including GitLab MRs) **authored by** that account in the selected repository's mapped forge project. It SHALL use the platform login, not a numeric account ID, and use the same repository mapping/default as `PR#<number>`. An empty membership is valid. The selector SHALL survive members closing, merging or disappearing; `autoremove` SHALL NOT remove it on those grounds. `remove` of the selector SHALL NOT unregister independent direct entries.
 
 #### Scenario: Author scope on each supported forge
 - **WHEN** the selected project contains open, closed-unmerged and merged requests by Alice, a request Alice only reviewed, and Alice has other requests elsewhere
-- **THEN** the selector returns all three authored states in this project only, excluding reviewed-only and other-project requests; registering the same canonical selector again refreshes a single subscription
+- **THEN** the selector returns all three authored states in this project only, excluding reviewed-only and other-project requests; registering the same canonical selector again requires `--force` and refreshes a single subscription
 
 ### Requirement: Copy local inputs under repository-unique patch names
-For a local source, `add` SHALL copy the input bytes under `/etc/erepo-patch` and identify the patch by the exact, case-sensitive basename in its canonical target repository. It SHALL NOT retain the source path, require any filename extension, sniff MIME or magic bytes, or interpret the patch at registration. `add` SHALL reject an occupied local patch name without replacing the copy or its settings, even when the input is identical. Users replace such entries by removing them first. Different repositories SHALL be able to register the same name independently.
+For a local source, `add` SHALL copy the input bytes under `/etc/erepo-patch` and identify the patch by the exact, case-sensitive basename in its canonical target repository. It SHALL NOT retain the source path, require any filename extension, sniff MIME or magic bytes, or interpret the patch at registration. `add` SHALL reject an occupied local patch name without replacing the copy or its settings, even when the input is identical, unless `--force` is supplied. A successful forced replacement SHALL replace the managed bytes and capture the target baseline at that registration, without creating a second entry. Failure replacing the bytes or saving the registration SHALL leave the old entry and its usable copy intact. Different repositories SHALL be able to register the same name independently.
 
 #### Scenario: Extensionless input with no source directory retained
 - **WHEN** a user adds `/home/alice/downloads/Fix` and deletes the original
@@ -39,6 +43,10 @@ For a local source, `add` SHALL copy the input bytes under `/etc/erepo-patch` an
 #### Scenario: Two directories, one patch name
 - **WHEN** `gentoozh add /one/Fix` succeeds and `gentoo-zh add /two/Fix` is attempted
 - **THEN** the second command reports a duplicate name and leaves the first entry untouched; a different target repository can independently accept `/two/Fix`
+
+#### Scenario: Forced replacement leaves the target unchanged
+- **WHEN** `add /two/Fix --force` replaces a local entry named `Fix`
+- **THEN** its existing ID refers to the new managed bytes and registration baseline; the original source paths and target tree are not modified
 
 ### Requirement: Follow PRs, pin commits, and copy files
 A PR or MR reference SHALL follow the current PR diff. `PR#<number>/<commit_id>`, a supported commit-in-PR URL, and a standalone commit URL SHALL select the individual commit's change, not the cumulative PR diff. A local patch SHALL be copied under `/etc/erepo-patch` and SHALL not depend on its original file after registration. `--live` SHALL NOT change any of these source selection rules.
@@ -53,14 +61,14 @@ A PR or MR reference SHALL follow the current PR diff. `PR#<number>/<commit_id>`
 
 #### Scenario: The original file disappears
 - **WHEN** the user deletes or edits the original patch after registering it
-- **THEN** replay continues to use the registered copy; to replace it, the user must remove the entry and add the replacement
+- **THEN** replay continues to use the registered copy; to replace it directly, the user must add the replacement with `--force`
 
 ### Requirement: Distinguish acknowledged closure, merge and transient failures
-For a directly registered entry with PR context the system SHALL compare the source state to the one accepted at `add`. A transition to closed without merge SHALL suspend replay and require confirmation, including in live mode. `--link` SHALL associate a GitHub, GitLab, or Codeberg issue independently of the patch source; a newly closed linked issue SHALL likewise suspend replay but identify **issue state change** as the reason. Re-registering SHALL acknowledge the observed closed state (for a local file, remove and add a fresh entry). A verified merge SHALL take precedence over closure and lead to retirement once the target has received the upstream change. An unavailable API SHALL NOT count as a closure, merge or acknowledgment.
+For a directly registered entry with PR context the system SHALL compare the source state to the one accepted at `add`. A transition to closed without merge SHALL suspend replay and require confirmation, including in live mode. `--link` SHALL associate a GitHub, GitLab, or Codeberg issue independently of the patch source; a newly closed linked issue SHALL likewise suspend replay but identify **issue state change** as the reason. A successful `add --force` for an existing entry SHALL acknowledge the observed closed state. A verified merge SHALL take precedence over closure and lead to retirement once the target has received the upstream change. An unavailable API SHALL NOT count as a closure, merge or acknowledgment.
 
 #### Scenario: Closure acknowledged without overriding the file baseline
-- **WHEN** an open PR closes without merging, and the user re-adds the same now-closed PR
-- **THEN** replay initially reports the PR state conflict, then resumes eligibility without repeatedly reporting that closure; ordinary re-add still enforces the PR's own file baseline
+- **WHEN** an open PR closes without merging, and the user re-adds the same now-closed PR with `--force`
+- **THEN** replay initially reports the PR state conflict, then resumes eligibility without repeatedly reporting that closure; forced re-add still enforces the PR's own file baseline
 
 #### Scenario: Issue linked to a local file closes
 - **WHEN** a local file registration links an open Codeberg issue which then closes

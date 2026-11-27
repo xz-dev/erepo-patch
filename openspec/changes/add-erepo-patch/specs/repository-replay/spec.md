@@ -5,11 +5,15 @@ Apply temporary patches to the right synchronized repository without guessing pa
 ## ADDED Requirements
 
 ### Requirement: Apply scoped entries after Portage synchronization or on demand
-`erepo-patch apply [all|repo]` SHALL default to all repositories with registrations. A named scope SHALL affect only that canonical repository. The distribution SHALL supply an executable global hook, `/etc/portage/postsync.d/10-erepo-patch`. For a native Portage invocation the hook SHALL attempt normal `apply all` whenever Portage calls it, even after a failed or mixed sync: invocation is not evidence of success and normal checks still apply. `erepo-patch sync` SHALL invoke `emerge --sync` and arrange exactly one replay only when that process exits successfully, even when the supplied hook is installed. Manual and automatic replay SHALL resolve target locations from Portage rather than assuming `/var/db/repos/`.
+`erepo-patch apply [all|repo]` SHALL default to all repositories with registrations. A named scope SHALL affect only that canonical repository. Within each repository, replay SHALL attempt entries in registration order, from earliest to latest. A successful `add --force` on an existing entry SHALL move it to the end of its repository's order, without reordering other entries. The distribution SHALL supply an executable global hook, `/etc/portage/postsync.d/10-erepo-patch`. For a native Portage invocation the hook SHALL attempt normal `apply all` whenever Portage calls it, even after a failed or mixed sync: invocation is not evidence of success and normal checks still apply. `erepo-patch sync` SHALL invoke `emerge --sync` and arrange exactly one replay only when that process exits successfully, even when the supplied hook is installed. Manual and automatic replay SHALL resolve target locations from Portage rather than assuming `/var/db/repos/`.
 
 #### Scenario: Nonstandard repository path
 - **WHEN** Portage reports `/srv/repos/zh` for `gentoo-zh` and a user runs `erepo-patch apply gentoozh`
 - **THEN** only entries for `gentoo-zh` are processed, at `/srv/repos/zh`; `apply` with no argument and `apply all` instead process all registered repositories
+
+#### Scenario: Force-refresh moves a patch to its repository queue tail
+- **WHEN** patches A, B, and C were registered in that order for one repository and the user successfully runs `add B --force`
+- **THEN** manual replay and the post-sync hook attempt A, C, and B in that order; repeating `add` without `--force` or a failed refresh does not change the order
 
 #### Scenario: Native sync and wrapper
 - **WHEN** the user runs native `emerge --sync` with the supplied hook, or uses `erepo-patch sync` with the hook installed
@@ -38,8 +42,8 @@ Strict replay SHALL compare each affected path's most recent modifying commit (o
 - **THEN** strict replay remains eligible; if instead a touched file has a newer modifying commit, even one restoring the original bytes, no patch is applied and the reason is baseline conflict
 
 #### Scenario: Different meanings of re-add
-- **WHEN** an unchanged PR is re-added after target file A moved to B
-- **THEN** re-add does not substitute B for A. For a local patch, remove followed by a new `add` captures the current target snapshot instead; `apply` checks the effective target paths against that registration-time snapshot, not the snapshot at first replay
+- **WHEN** an unchanged PR is re-added with `--force` after target file A moved to B
+- **THEN** re-add does not substitute B for A. For a local patch, forced replacement or remove followed by a new `add` captures the current target snapshot instead; `apply` checks the effective target paths against that registration-time snapshot, not the snapshot at first replay
 
 #### Scenario: Missing evidence
 - **WHEN** a strict operation needs file history that is unavailable in an rsync tree or truncated by a shallow clone
@@ -48,6 +52,13 @@ Strict replay SHALL compare each affected path's most recent modifying commit (o
 #### Scenario: Path creation, removal or rename
 - **WHEN** a patch creates, removes, or renames a path
 - **THEN** strict replay checks every old and new path whose identity is affected, including expected absence for a new destination; an unexpected existing file is not overwritten
+
+### Requirement: Compose compatible entries in repository order
+Entries that affect the same file SHALL be eligible to compose in queue order when each patch applies to the verified effects of the preceding entries. A file is not reserved exclusively by its first entry. The system SHALL retain strict upstream baseline checks independently of queue effects. If it cannot establish ownership of the existing file state or a hunk cannot apply in queue order, it SHALL report the conflict and not overwrite manual edits. Replaying an unchanged successful queue SHALL NOT reapply the effects.
+
+#### Scenario: Two independent hunks on one tracked file
+- **WHEN** A and B were registered in this order against the same upstream file and they change distinct hunks that apply in sequence
+- **THEN** both changes are present after replay and a second `apply` is a no-op; if an operator alters the file independently the next replay refuses to overwrite that edit
 
 ### Requirement: Replay with registered GNU patch arguments
 `add <source> --patch-args='<options>'` SHALL store an ordered argument list for that entry, including all members replayed through an author subscription. The supported matching options SHALL include strip count (`-pN`), loose whitespace (`-l`), and maximum fuzz (`-F N`) with GNU `patch` semantics. Omission SHALL preserve the normal application defaults. Baseline checks, staging and replay SHALL refer to the same effective paths after stripping. These arguments SHALL NOT bypass strict baseline checks, change the input, redirect output, change the working directory or execute shell commands. Unsupported or malformed arguments SHALL fail `add` without creating or changing an entry.
