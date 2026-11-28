@@ -102,7 +102,7 @@ class ForgeAuthTests(unittest.TestCase):
         ):
             output = io.StringIO()
             with redirect_stdout(output):
-                self.assertEqual(cli.main(["--json", "add", "PR#5"]), 0)
+                self.assertEqual(cli.main(["--json", "add", "http://www.github.com/gentoo-zh/overlay/pull/5"]), 0)
             registry = Path(scratch) / "registry.json"
             self.assertNotIn(secret, output.getvalue())
             saved = registry.read_text()

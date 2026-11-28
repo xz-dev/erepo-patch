@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import forge
+from . import bugzilla, forge
 from .errors import PatchError
-from .source import Source, pull_url
+from .source import BUGZILLA_HOST, Source, bug_url, pull_url
 
 
 @dataclass(frozen=True)
@@ -17,13 +17,19 @@ class IssueObservation:
 def linked_issue(entry: dict) -> Source | None:
     if not (link := entry.get("linked_issue")):
         return None
+    if link.get("host") == BUGZILLA_HOST:
+        return Source("bug", bug_url(link["number"]), **link)
     issue = Source("issue", "", **link)
     _, url = forge.issue_location(issue)
     return Source("issue", url, **link)
 
 
 def registration_fields(old: dict, issue: Source | None, watch: bool, pull: forge.Pull | None) -> dict:
-    link = None if issue is None else {"host": issue.host, "project": issue.project, "number": issue.number}
+    link = None
+    if issue:
+        link = {"host": issue.host, "number": issue.number}
+        if issue.kind != "bug":
+            link["project"] = issue.project
     fields = {"linked_issue": link, "issue_state": None, "seen_issue_comment": None,
               "seen_pr_head": None, "retired": False}
     if pull and watch:
@@ -53,8 +59,12 @@ def announce_updates(report: dict, updates: list[dict], notice) -> None:
 
 
 def observe_issue(issue: Source, watch: bool) -> IssueObservation:
-    state = forge.read_issue(issue)
-    comments = forge.issue_comments(issue) if watch else []
+    if issue.kind == "bug":
+        state = bugzilla.read_bug(issue.number)
+        comments = bugzilla.bug_comments(issue.number) if watch else []
+    else:
+        state = forge.read_issue(issue)
+        comments = forge.issue_comments(issue) if watch else []
     return IssueObservation(state, comments)
 
 

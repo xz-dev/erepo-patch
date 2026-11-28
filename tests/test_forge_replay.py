@@ -11,10 +11,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from erepo_patch import author, cli, forge, replay
+from erepo_patch import author, cli, forge, portage, replay
 from erepo_patch.errors import PatchError
 from erepo_patch.registry import Registry
 from erepo_patch.source import Source
+
+
+PROJECT_URL = "https://github.com/gentoo-zh/overlay"
+PR_URL = f"{PROJECT_URL}/pull/17401"
 
 
 class ForgeReplayTests(unittest.TestCase):
@@ -65,7 +69,7 @@ class ForgeReplayTests(unittest.TestCase):
 
     def test_pr_diff_is_for_observed_sha_not_newer_head_or_target_tip(self):
         with patch.object(forge, "github_json", side_effect=self.api), patch.object(forge, "fetch_exact", side_effect=self.local_fetch_wrapper):
-            code, added = self.invoke("add", "pR#17401")
+            code, added = self.invoke("add", PR_URL)
             self.assertEqual(code, 0, added)
             duplicate, rejected = self.invoke("gentoozh", "add", "https://github.com/Gentoo-ZH/overlay/pull/17401", "--live")
             self.assertNotEqual(duplicate, 0)
@@ -78,6 +82,52 @@ class ForgeReplayTests(unittest.TestCase):
         self.assertEqual(code, 0, applied)
         self.assertEqual(self.ebuild.read_text(), "reviewed revision\n")
         self.assertEqual((self.target / "other").read_text(), "unrelated update\n")
+
+    def test_explicit_sources_do_not_consult_destination_mirror(self):
+        config = self.root / "repos.conf"
+        config.write_text(f"[gentoo]\nlocation = {self.target}\nsync-uri = https://github.com/gentoo-mirror/gentoo.git\n")
+        saved_config = config.read_bytes()
+
+        def portageq(args, **kwargs):
+            self.assertEqual(args, ["portageq", "get_repo_path", "/", "gentoo"])
+            return subprocess.CompletedProcess(args, 0, stdout=str(self.target) + "\n")
+
+        out = io.StringIO()
+        pull = forge.Pull("open", self.target_tip, self.pr_head, None, self.base)
+        with patch.object(cli, "repo_path", portage.repo_path), patch.object(portage.subprocess, "run", side_effect=portageq), \
+                patch.object(forge, "read_pull", return_value=pull) as read_pull, redirect_stdout(out), \
+                patch.dict(os.environ, EROOT="/", EREPO_PATCH_STATE_DIR=str(self.root / "store")):
+            for url in ("https://github.com/gentoo/gentoo/pull/123", "codeberg.org/gentoo/gentoo/pulls/123",
+                        "https://github.com/Another/project/pull/123"):
+                self.assertEqual(cli.main(["--json", "gentoo", "add", url]), 0, out.getvalue())
+        rows = [json.loads(line)["results"][0] for line in out.getvalue().splitlines()]
+        self.assertEqual({row["repo"] for row in rows}, {"gentoo"})
+        self.assertEqual(len({row["id"] for row in rows}), 3)
+        self.assertEqual([call.args[0].number for call in read_pull.call_args_list], [123, 123, 123])
+        self.assertEqual(config.read_bytes(), saved_config)
+        self.assertEqual(self.ebuild.read_text(), "before\n")
+
+    def test_invalid_url_and_legacy_shorthand_never_fetch_or_mutate(self):
+        registry = self.root / "store" / "registry.json"
+        out, err = io.StringIO(), io.StringIO()
+        args = ("pR#123", f"Pr#123/{self.pr_head}", "Pr/uSeR/Alice")
+        with patch.object(forge, "api_read") as api, redirect_stdout(out), redirect_stderr(err), \
+                patch.object(cli, "repo_path", return_value=self.target), \
+                patch.dict(os.environ, EREPO_PATCH_STATE_DIR=str(registry.parent)):
+            for shorthand in args:
+                self.assertEqual(cli.main(["add", shorthand, "--force"]), 2)
+                code, report = self.invoke("add", shorthand, "--force")
+                self.assertEqual(code, 2)
+                self.assertEqual(report["errors"][0]["code"], "usage")
+            for url in ("https://github.com.example.org/a/b/pull/1", "https://invalid.example/github.com/a/b/pull/1",
+                        "https://someone@github.com/a/b/pull/1", "https://github.com/a/%2e%2e/pull/1",
+                        f"https://gitlab.com/a/b/-/merge_requests/1/diffs?commit_id={self.pr_head}&commit_id="):
+                self.assertNotEqual(self.invoke("add", url)[0], 0)
+        self.assertIn("full pull request URL", err.getvalue())
+        self.assertIn("--author <profile-url>", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+        self.assertFalse(registry.parent.exists())
+        api.assert_not_called()
 
     def test_interrupted_multi_file_publish_recovers_before_retry(self):
         from erepo_patch import replay
@@ -134,7 +184,7 @@ class ForgeReplayTests(unittest.TestCase):
         with patch.object(forge, "github_json", side_effect=self.api), patch.object(
             forge, "fetch_exact", side_effect=self.local_fetch_wrapper,
         ):
-            self.assertEqual(self.invoke("add", "PR#17401", "--live")[0], 0)
+            self.assertEqual(self.invoke("add", PR_URL, "--live")[0], 0)
             self.assertEqual(self.invoke("apply")[0], 0)
             index = self.root / "store" / "registry.json"
             first_success = index.read_bytes()
@@ -161,10 +211,10 @@ class ForgeReplayTests(unittest.TestCase):
 
     def test_changed_target_file_does_not_get_new_baseline(self):
         with patch.object(forge, "github_json", side_effect=self.api), patch.object(forge, "fetch_exact", side_effect=self.local_fetch_wrapper):
-            self.assertEqual(self.invoke("add", "PR#17401")[0], 0)
+            self.assertEqual(self.invoke("add", PR_URL)[0], 0)
             self.ebuild.write_text("independent local upstream change\n")
             self.target_tip = self.commit()
-            self.assertEqual(self.invoke("add", "PR#17401", "--force")[0], 0)
+            self.assertEqual(self.invoke("add", PR_URL, "--force")[0], 0)
             code, result = self.invoke("apply")
         self.assertNotEqual(code, 0)
         self.assertEqual(result["errors"][0]["code"], "baseline_conflict")
@@ -220,15 +270,15 @@ class ForgeReplayTests(unittest.TestCase):
         with patch.object(forge, "read_pull", side_effect=read), patch.object(
             forge, "fetch_exact", side_effect=self.local_fetch_wrapper,
         ):
-            code, added = self.invoke("add", "PR#17401")
+            code, added = self.invoke("add", PR_URL)
             self.assertEqual(code, 0, added)
             self.state = "closed"
             code, refused = self.invoke("apply")
             self.assertNotEqual(code, 0)
             self.assertEqual(refused["errors"][0]["code"], "pr_state_conflict")
             self.assertEqual(self.invoke("autoremove")[1]["results"], [])
-            self.assertNotEqual(self.invoke("add", "PR#17401")[0], 0)
-            self.assertEqual(self.invoke("add", "PR#17401", "--force")[0], 0)
+            self.assertNotEqual(self.invoke("add", PR_URL)[0], 0)
+            self.assertEqual(self.invoke("add", PR_URL, "--force")[0], 0)
             self.assertEqual(self.invoke("apply")[0], 0)
             self.state, merged = "merged", self.newer
             code, lagging = self.invoke("apply")
@@ -281,7 +331,7 @@ class ForgeReplayTests(unittest.TestCase):
         with patch.object(forge, "github_json", side_effect=self.api), patch.object(
             forge, "fetch_exact", side_effect=self.local_fetch_wrapper,
         ), redirect_stderr(io.StringIO()) as notices:
-            self.assertEqual(self.invoke("add", "PR#17401")[0], 0)
+            self.assertEqual(self.invoke("add", PR_URL)[0], 0)
             self.pr_head = self.newer
             self.ebuild.write_text("upstream conflicting baseline\n")
             self.target_tip = self.commit()
@@ -325,7 +375,7 @@ class ForgeReplayTests(unittest.TestCase):
 
                 def api(actual_host, endpoint):
                     self.assertEqual(actual_host, host)
-                    if endpoint == commit_endpoint:
+                    if endpoint in (commit_endpoint, commit_endpoint.removesuffix(self.newer) + self.newer[:8]):
                         return result, {}
                     if host == "gitlab.com":
                         return self.gitlab_row(), {}
@@ -337,8 +387,25 @@ class ForgeReplayTests(unittest.TestCase):
                     real_fetch(repo, self.target.as_uri(), revisions, token)
 
                 with patch.object(forge, "api_read", side_effect=api), patch.object(forge, "fetch_exact", side_effect=fetch):
-                    add, added = self.invoke("add", url + self.newer)
+                    fragment = "&view=parallel#L100-L200" if host == "gitlab.com" else "#L100-L200"
+                    add, added = self.invoke("add", url + self.newer[:8] + fragment)
                     self.assertEqual(add, 0, added)
+                    label = added["results"][0]["source"]
+                    self.assertIn(self.newer, label)
+                    self.assertNotIn("#", label)
+                    duplicate, report = self.invoke("add", label)
+                    self.assertNotEqual(duplicate, 0)
+                    self.assertEqual(report["errors"][0]["code"], "duplicate_registration")
+                    project = url.split("/-/merge_requests/" if host == "gitlab.com" else "/pull", 1)[0]
+                    standalone_route = "/-/commit/" if host == "gitlab.com" else "/commit/"
+                    pinned, report = self.invoke("add", project + standalone_route + self.newer + "#L1")
+                    self.assertEqual(pinned, 0, report)
+                    standalone_id = report["results"][0]["id"]
+                    self.assertNotEqual(standalone_id, added["results"][0]["id"])
+                    self.assertEqual(self.invoke("remove", standalone_id)[0], 0)
+                    refreshed, report = self.invoke("add", "http://www." + label.removeprefix("https://"), "--force")
+                    self.assertEqual(refreshed, 0, report)
+                    self.assertEqual(report["results"][0]["id"], added["results"][0]["id"])
                     code, applied = self.invoke("apply")
                     self.assertEqual(code, 0, applied)
                     self.assertEqual(self.ebuild.read_text(), "newer revision\n")
@@ -386,7 +453,7 @@ class ForgeReplayTests(unittest.TestCase):
         ), patch.object(forge, "read_pull", side_effect=lambda source: rows[source.number]), patch.object(
             forge, "fetch_exact", side_effect=fetch,
         ) as fetched, redirect_stderr(notices):
-            self.assertEqual(self.invoke("add", "PR/user/Alice", "--no-watch", "--patch-args=-p1 -l -F 0")[0], 0)
+            self.assertEqual(self.invoke("add", PROJECT_URL, "--author", "https://github.com/Alice", "--no-watch", "--patch-args=-p1 -l -F 0")[0], 0)
             code, report = self.invoke("apply")
         self.assertEqual(code, 0, report)
         self.assertEqual([row["status"] for row in report["results"]], ["applied", "applied", "already_incorporated"])
@@ -405,8 +472,8 @@ class ForgeReplayTests(unittest.TestCase):
         ) as membership, patch.object(forge, "github_json", side_effect=self.api), patch.object(
             forge, "fetch_exact", side_effect=self.local_fetch_wrapper,
         ), patch.object(replay, "write_path", wraps=replay.write_path) as writes, redirect_stderr(notices):
-            _, direct = self.invoke("add", "PR#17401")
-            _, subscription = self.invoke("add", "PR/user/Alice")
+            _, direct = self.invoke("add", PR_URL)
+            _, subscription = self.invoke("add", PROJECT_URL, "--author", "https://github.com/Alice")
             code, report = self.invoke("apply")
             self.assertEqual(code, 0, report)
             self.assertEqual([row["status"] for row in report["results"]], ["applied", "unchanged"])
@@ -435,7 +502,7 @@ class ForgeReplayTests(unittest.TestCase):
         with patch.object(author, "resolve", return_value=author.Author(7, "Alice")), patch.object(
             author, "members", side_effect=[initial, PatchError("forge_http", "rate limit"), changed, changed],
         ), patch.object(forge, "read_pull", side_effect=no_write) as details, redirect_stderr(notices):
-            self.assertEqual(self.invoke("add", "PR/user/Alice", "--no-watch")[0], 0)
+            self.assertEqual(self.invoke("add", PROJECT_URL, "--author", "https://github.com/Alice", "--no-watch")[0], 0)
             _, first = self.invoke("apply")
             self.assertTrue(first["preflight"][0]["initial"])
             self.assertEqual(details.call_count, 2)
@@ -461,8 +528,8 @@ class ForgeReplayTests(unittest.TestCase):
         ), patch.object(forge, "github_json", side_effect=self.api), patch.object(
             forge, "fetch_exact", side_effect=self.local_fetch_wrapper,
         ), redirect_stderr(io.StringIO()):
-            self.assertEqual(self.invoke("add", "PR#17401")[0], 0)
-            self.assertEqual(self.invoke("add", "PR/user/Alice", "--live")[0], 0)
+            self.assertEqual(self.invoke("add", PR_URL)[0], 0)
+            self.assertEqual(self.invoke("add", PROJECT_URL, "--author", "https://github.com/Alice", "--live")[0], 0)
             code, report = self.invoke("apply")
         self.assertNotEqual(code, 0)
         self.assertEqual([row["status"] for row in report["results"]], ["failed", "applied"])
@@ -477,7 +544,7 @@ class ForgeReplayTests(unittest.TestCase):
                                                           PatchError("forge_http", "GitHub API: HTTP 429")]), patch.object(
             forge, "read_pull",
         ) as patch_fetch, redirect_stderr(notices):
-            self.assertEqual(self.invoke("add", "PR/user/Alice")[0], 0)
+            self.assertEqual(self.invoke("add", PROJECT_URL, "--author", "https://github.com/Alice")[0], 0)
             code, empty = self.invoke("apply")
             self.assertEqual(code, 0, empty)
             self.assertTrue(empty["preflight"][0]["initial"])
@@ -494,21 +561,21 @@ class ForgeReplayTests(unittest.TestCase):
         first = {"id": 7, "login": "Alice"}
         renamed = {"id": 7, "login": "AliceMoved"}
         with patch.object(forge, "api_read", side_effect=[(first, {}), (first, {}), (renamed, {})]) as api:
-            code, registered = self.invoke("add", "Pr/uSeR/Alice")
+            code, registered = self.invoke("add", PROJECT_URL, "--author", "https://github.com/Alice")
             self.assertEqual(code, 0, registered)
-            code, duplicate = self.invoke("add", "PR/user/Alice")
+            code, duplicate = self.invoke("add", PROJECT_URL, "--author", "https://github.com/Alice")
             self.assertNotEqual(code, 0)
             self.assertEqual(duplicate["errors"][0]["code"], "duplicate_registration")
-            code, refreshed = self.invoke("gentoozh", "add", "PR/user/AliceMoved", "--force")
+            code, refreshed = self.invoke("gentoozh", "add", PROJECT_URL, "--author", "https://github.com/AliceMoved", "--force")
             self.assertEqual(code, 0, refreshed)
-        self.assertEqual(registered["results"][0]["source"], "PR/user/Alice")
-        self.assertEqual(refreshed["results"][0]["source"], "PR/user/AliceMoved")
+        self.assertEqual(registered["results"][0]["source"], f"{PROJECT_URL} --author https://github.com/Alice")
+        self.assertEqual(refreshed["results"][0]["source"], f"{PROJECT_URL} --author https://github.com/AliceMoved")
         self.assertEqual(registered["results"][0]["id"], refreshed["results"][0]["id"])
         api.assert_called_with("github.com", "/users/AliceMoved")
 
     def test_author_login_is_case_sensitive_even_when_forge_accepts_other_case(self):
         with patch.object(forge, "api_read", return_value=({"id": 7, "login": "Alice"}, {})) as api:
-            code, rejected = self.invoke("add", "pR/UsEr/alice")
+            code, rejected = self.invoke("add", PROJECT_URL, "--author", "https://github.com/alice")
         self.assertNotEqual(code, 0)
         self.assertEqual(rejected["errors"][0]["code"], "author_lookup")
         self.assertIn("Alice", rejected["errors"][0]["message"])
@@ -549,6 +616,115 @@ class ForgeReplayTests(unittest.TestCase):
                 api.assert_any_call(host, lookup)
                 limit = "limit" if host == "codeberg.org" else "per_page"
                 api.assert_called_with(host, f"{endpoint}&{limit}=50&page=2")
+
+    def test_author_root_and_list_urls_scope_empty_subscriptions_to_explicit_projects(self):
+        routes = (("github.com", "Owner/Overlay", "/pulls", "/repos/owner/overlay/pulls?state=all"),
+                  ("codeberg.org", "Owner/Overlay", "/pulls", "/repos/Owner/Overlay/pulls?state=all"),
+                  ("gitlab.com", "Group/Sub/Overlay", "/-/merge_requests",
+                   "/projects/Group%2FSub%2FOverlay/merge_requests?state=all&scope=all&author_id=7"))
+        for host, project, listing, endpoint in routes:
+            with self.subTest(host=host):
+                profile, root = f"www.{host}/Alice#activity", f"http://{host}/{project}"
+                gitlab = host == "gitlab.com"
+                account = [{"id": 7, "username": "Alice"}] if gitlab else {"id": 7, "login": "Alice"}
+                with patch.object(forge, "api_read", side_effect=[(account, {}), (account, {}), ([], {})]) as api:
+                    code, added = self.invoke("add", root, "--author", profile)
+                    self.assertEqual(code, 0, added)
+                    code, duplicate = self.invoke("add", root + listing, "--author", profile)
+                    self.assertNotEqual(code, 0, duplicate)
+                    self.assertEqual(duplicate["errors"][0]["code"], "duplicate_registration")
+                    code, report = self.invoke("apply")
+                    self.assertEqual(code, 0, report)
+                    self.assertEqual(report["preflight"][0]["changes"], [])
+                    self.assertTrue(report["preflight"][0]["initial"])
+                lookup = "/users?username=Alice" if gitlab else "/users/Alice"
+                api.assert_any_call(host, lookup)
+                page = "limit" if host == "codeberg.org" else "per_page"
+                api.assert_called_with(host, f"{endpoint}&{page}=50&page=1")
+                self.assertEqual(self.invoke("remove", added["results"][0]["id"])[0], 0)
+
+    def test_invalid_author_scope_never_contacts_a_forge(self):
+        profile = "github.com/Alice"
+        with patch.object(forge, "api_read") as api:
+            for args in ((profile,), (PROJECT_URL,), (PR_URL, "--author", profile),
+                         (PROJECT_URL, "--author", "codeberg.org/Alice"),
+                         (PROJECT_URL, "--author", "github.com/Alice/other")):
+                with self.subTest(args=args):
+                    code, report = self.invoke("add", *args)
+                    self.assertNotEqual(code, 0, report)
+        api.assert_not_called()
+        self.assertFalse((self.root / "store").exists())
+
+    def test_released_registry_replays_shorthand_labels_and_refreshes_by_url(self):
+        store = Registry(self.root / "store")
+        stored = {"host": "github.com", "project": "gentoo-zh/overlay"}
+        pr = dict(stored, number=17401)
+        settings = dict(repo="gentoo-zh", live=False, watch=True, patch_args=None, retired=False)
+        member = dict(settings, id="author:17401", subscription="author", kind="pull", name=PR_URL, remote=pr,
+                      seen_pr_head=self.pr_head)
+        rows = [dict(settings, id="pull", kind="pull", name="PR#17401", remote=pr,
+                     pr_state="open", seen_pr_head=self.pr_head),
+                dict(settings, id="author", kind="author", name="PR/user/Alice", remote=dict(stored, author_id=7, login="Alice"),
+                     member_snapshot={"17401": "open"}, members={"17401": member}),
+                dict(settings, id="pin", kind="commit", name=f"PR#17401/{self.newer[:8]}", remote=dict(pr, commit=self.newer),
+                     pr_state="open", parent=self.pr_head, seen_pr_head=self.pr_head, live=True)]
+        with store.lock():
+            store.entries = rows
+            store.save()
+        fixture = store.index.read_bytes()
+        with store.lock():
+            self.assertEqual(store.entries, rows)
+        self.assertEqual(store.index.read_bytes(), fixture)
+
+        observed = forge.Pull("open", self.target_tip, self.pr_head, None, self.base)
+        commit_url = f"{PR_URL}/commits/{self.newer}"
+        author_args = [PROJECT_URL, "--author", "github.com/Alice"]
+        with patch.object(forge, "read_pull", return_value=observed) as read_pull, \
+                patch.object(forge, "read_commit", return_value=(self.newer, self.pr_head)), \
+                patch.object(author, "resolve", return_value=author.Author(7, "Alice")), \
+                patch.object(author, "members", return_value=[author.Member(17401, "open")]) as members, \
+                patch.object(forge, "fetch_exact", side_effect=lambda repo, _, revisions, __:
+                             real_fetch(repo, self.target.as_uri(), revisions, None)), \
+                patch.object(cli, "hook_deferred", return_value=False):
+            code, manual = self.invoke("apply")
+            self.assertEqual(code, 0, manual)
+            self.assertEqual(self.ebuild.read_text(), "newer revision\n")
+            applied = store.index.read_bytes()
+            self.assertIn("package.ebuild", json.loads(applied)["queues"]["gentoo-zh"]["files"])
+            code, hook = self.invoke("_post-sync")
+            self.assertEqual(code, 0, hook)
+            self.assertEqual([row["status"] for row in hook["results"]], ["unchanged"] * 3)
+            self.assertEqual(hook["updates"], [])
+            self.assertEqual(hook["preflight"], [])
+            self.assertEqual(store.index.read_bytes(), applied)
+            members.assert_called_with("github.com", "gentoo-zh/overlay", 7)
+            for call in read_pull.call_args_list:
+                self.assertEqual((call.args[0].host, call.args[0].project, call.args[0].number),
+                                 ("github.com", "gentoo-zh/overlay", 17401))
+            for args in ([PR_URL], [commit_url], author_args):
+                code, report = self.invoke("add", *args)
+                self.assertNotEqual(code, 0, report)
+                self.assertEqual(report["errors"][0]["code"], "duplicate_registration")
+                self.assertEqual(store.index.read_bytes(), applied)
+            for args, entry_id in (([PR_URL], "pull"), ([commit_url, "--live"], "pin"), (author_args, "author")):
+                code, report = self.invoke("add", *args, "--force")
+                self.assertEqual(code, 0, report)
+                self.assertEqual(report["results"][0]["id"], entry_id)
+                saved = json.loads(store.index.read_bytes())
+                self.assertEqual(saved["entries"][-1]["id"], entry_id)
+                before = next(entry for entry in json.loads(applied)["entries"] if entry["id"] == entry_id)
+                for evidence in ("last_success", "seen_pr_head", "member_snapshot", "members"):
+                    self.assertEqual(saved["entries"][-1].get(evidence), before.get(evidence))
+                self.assertEqual(saved["queues"], json.loads(applied)["queues"])
+            self.assertEqual(self.ebuild.read_text(), "newer revision\n")
+            self.assertEqual(self.invoke("remove", "author")[0], 0)
+            self.assertEqual(self.invoke("autoremove")[1]["results"], [])
+            self.git("reset", "--hard", self.newer)
+            read_pull.return_value = forge.Pull("merged", self.target_tip, self.pr_head, self.pr_head, self.base)
+            code, report = self.invoke("apply")
+            self.assertEqual(code, 0, report)
+            self.assertEqual([row["status"] for row in report["results"]], ["retired", "retired"])
+            self.assertEqual([row["id"] for row in self.invoke("autoremove")[1]["results"]], ["pull", "pin"])
 
     def test_linked_comment_pages_and_forge_specific_urls(self):
         routes = (("github.com", "gentoo-zh/overlay", "/repos/gentoo-zh/overlay/issues/5/comments", "#issuecomment-11"),

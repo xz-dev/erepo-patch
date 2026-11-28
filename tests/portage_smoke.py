@@ -46,7 +46,12 @@ def fixture(base, origins, mode, wrapped):
     (directory / "git-system").touch()
     (directory / "target").mkdir()
     repos = "[DEFAULT]\nmain-repo = gentoo-zh\n"
-    names = ["gentoo-zh", "failed-extra"] if mode == "mixed" else ["gentoo-zh"]
+    if mode == "mixed":
+        names = ["gentoo-zh", "failed-extra"]
+    elif mode == "explicit-sources":
+        names = ["gentoo-zh", "gentoo"]
+    else:
+        names = ["gentoo-zh"]
     for name in names:
         checkout = directory / f"checkout-{name}"
         git(directory, "clone", "-q", origins[name].as_uri(), str(checkout))
@@ -54,7 +59,8 @@ def fixture(base, origins, mode, wrapped):
         git(checkout, "remote", "set-url", "origin", remote.as_uri())
         volatile = "true" if mode == "volatile-advance" else "false"
         depth = "sync-depth = 0\n" if mode in {"advance", "volatile-advance"} else ""
-        repos += (f"[{name}]\nlocation = {checkout}\nsync-type = git\nsync-uri = {remote.as_uri()}\n"
+        sync_uri = "https://github.com/gentoo-mirror/gentoo.git" if name == "gentoo" else remote.as_uri()
+        repos += (f"[{name}]\nlocation = {checkout}\nsync-type = git\nsync-uri = {sync_uri}\n"
                   f"auto-sync = yes\nvolatile = {volatile}\n{depth}")
     (conf / "repos.conf").write_text(repos)
     source = directory / "Fix"
@@ -88,6 +94,10 @@ exec /usr/bin/portageq "$@"
     def run(*command):
         return subprocess.run([*sandbox, "--", *command], text=True, capture_output=True, timeout=30)
 
+    if mode == "explicit-sources":
+        explicit_sources(directory, run)
+        return
+
     options = ["--patch-args=-p0 -l -F 0"]
     advancing = mode in {"advance", "volatile-advance"}
     if not advancing:
@@ -113,6 +123,77 @@ exec /usr/bin/portageq "$@"
     entry, = json.loads((directory / "state/registry.json").read_text())["entries"]
     assert ("last_success" in entry) == bool(expected_replays), (label, entry)
     print(f"{label}: sync_exit={expected_exit}, replay_count={expected_replays}", flush=True)
+
+
+def explicit_sources(directory, run):
+    from textwrap import dedent
+
+    config = run("/usr/bin/portageq", "repos_config", str(directory / "target") + "/")
+    assert config.returncode == 0, config.stderr
+    assert "sync-uri = https://github.com/gentoo-mirror/gentoo.git" in config.stdout
+    driver = dedent('''\
+        from base64 import b64encode
+        from unittest.mock import patch
+        from erepo_patch import bugzilla, cli, forge
+
+        head = "e4bda9ab397863e84992cd41604e60d7e3d01151"
+        parent = "a" * 40
+        diff = b"--- example.ebuild\\n+++ example.ebuild\\n@@ -1 +1 @@\\n-left  right\\n+attached\\n"
+
+        def api(host, endpoint):
+            if endpoint.endswith("/pulls/123"):
+                return {"state": "open", "merged": False, "merge_base": parent,
+                        "base": {"sha": parent}, "head": {"sha": head}}, {}
+            if endpoint.endswith("/commits/" + head):
+                return {"sha": head, "parents": [{"sha": parent}]}, {}
+            if endpoint == "/users/Alice":
+                return {"id": 7, "login": "Alice"}, {}
+            raise AssertionError((host, endpoint))
+
+        def bz(endpoint):
+            if endpoint == "/rest/bug/attachment/456":
+                return {"attachments": {"456": {"id": 456, "data": b64encode(diff).decode()}}}
+            if endpoint == "/rest/bug/123":
+                return {"bugs": [{"id": 123, "is_open": True}]}
+            if endpoint == "/rest/bug/123/comment":
+                return {"bugs": {"123": {"comments": []}}}
+            raise AssertionError(endpoint)
+
+        with patch.object(forge, "api_read", side_effect=api), patch.object(bugzilla, "api_read", side_effect=bz):
+            raise SystemExit(cli.main())
+        ''')
+
+    def add(*args):
+        result = run(sys.executable, "-c", driver, "--json", *args)
+        report = json.loads(result.stdout)
+        assert result.returncode == 0 and report["ok"], (report, result.stderr)
+        return report["results"][0]
+
+    overlay = "https://github.com/gentoo-zh/overlay"
+    gentoo_gh = "https://github.com/gentoo/gentoo/pull/123"
+    gentoo_cb = "https://codeberg.org/gentoo/gentoo/pulls/123"
+    attachment = "https://bugs.gentoo.org/attachment.cgi?id=456"
+    bug = "https://bugs.gentoo.org/show_bug.cgi?id=123"
+    for row in (add("gentoo-zh", "add", overlay + "/pull/123"),
+                add("gentoo-zh", "add", overlay + "/pull/123/commits/e4bda9ab397863e84992cd41604e60d7e3d01151"),
+                add("add", overlay, "--author", "https://github.com/Alice"),
+                add("gentoo", "add", gentoo_gh), add("gentoo", "add", gentoo_cb)):
+        removed = run("erepo-patch", "--json", "remove", row["id"])
+        assert removed.returncode == 0, removed.stderr
+        assert json.loads(removed.stdout)["results"][0]["id"] == row["id"]
+
+    target = directory / "checkout-gentoo/example.ebuild"
+    added = add("gentoo", "add", attachment, "--patch-args=-p0")
+    assert target.read_text() == "left  right\n"
+    cached = run("erepo-patch", "--json", "apply", "gentoo")
+    assert cached.returncode == 0, (cached.stdout, cached.stderr)
+    assert json.loads(cached.stdout)["results"][0]["id"] == added["id"]
+    assert target.read_text() == "attached\n"
+    refreshed = add("gentoo", "add", attachment, "--link", bug, "--force", "--patch-args=-p0")
+    assert refreshed["id"] == added["id"]
+    rejected = run("erepo-patch", "--json", "add", "PR#123")
+    assert rejected.returncode == 2 and json.loads(rejected.stdout)["errors"][0]["code"] == "usage"
+    print("explicit-sources: URL-only registration, separate Gentoo mirror and forge projects, and offline attachment replay", flush=True)
 
 
 def advancing_sync(directory, origin, run, log, *, volatile):
@@ -168,6 +249,8 @@ def main():
         for mode in ("advance", "volatile-advance"):
             isolated_origin = upstream(base / f"{mode}-origins", "gentoo-zh")
             fixture(base, {"gentoo-zh": isolated_origin}, mode, wrapped=True)
+        sources = {name: upstream(base / "source-origins", name) for name in ("gentoo-zh", "gentoo")}
+        fixture(base, sources, "explicit-sources", wrapped=True)
 
 
 if __name__ == "__main__":

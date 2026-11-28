@@ -544,6 +544,16 @@ class LocalCLI(unittest.TestCase):
         self.assertEqual((self.repo / "new.ebuild").read_text(), "rename source\n")
         self.assertEqual((self.repo / "added.ebuild").read_text(), "new file\n")
 
+    def test_retired_remote_shorthand_can_be_an_explicit_local_filename(self):
+        patch = self.work / "PR#123"
+        patch.write_bytes(b"local bytes")
+        added = self.cli("--json", "add", f"./{patch.name}")
+        self.assertEqual(added.returncode, 0, added.stdout)
+        before = (self.state / "registry.json").read_bytes()
+        self.assertEqual(self.cli("add", patch.name, "--force").returncode, 2)
+        self.assertEqual((self.state / "registry.json").read_bytes(), before)
+        self.assertEqual((self.state / "patches" / "gentoo-zh" / patch.name).read_bytes(), patch.read_bytes())
+
     def test_add_requires_a_configured_destination(self):
         result = self.cli("--json", "missing", "add", "Fix")
         self.assertNotEqual(result.returncode, 0)

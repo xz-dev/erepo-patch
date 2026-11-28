@@ -1,6 +1,6 @@
 # erepo-patch
 
-Replay unmerged pull requests and local patches after Gentoo Portage sync. `erepo-patch` changes the **ebuild repository**, not the package source tree used by `/etc/portage/patches`.
+Replay pull requests, pinned commits, Gentoo Bugzilla attachments, and local patches after Portage sync. `erepo-patch` changes the **ebuild repository**, not the package source tree used by `/etc/portage/patches`.
 
 ## Install on Gentoo
 
@@ -41,25 +41,45 @@ Without `--patch-args`, replay uses `git apply`. With it, GNU `patch` accepts st
 
 ### Pull requests, pinned commits, and authors
 
+Portage selects the **destination** from its repository configuration; the URL selects the **source**. The destination defaults to `gentoo-zh` (`gentoozh` is its alias). You can register PRs from different projects or forges in the same destination, regardless of its sync mirror.
+
 ```sh
-sudo erepo-patch add 'PR#123'                            # replace 123 with a gentoo-zh PR number
-sudo erepo-patch gentoo-zh add https://github.com/gentoo-zh/overlay/pull/123
-sudo erepo-patch add 'PR#123/<commit_sha>'               # replace <commit_sha> with a real hash
-sudo erepo-patch add 'pR/UsEr/Alice'                     # replace Alice with the exact forge login
-sudo erepo-patch add ./Fix --link https://codeberg.org/Owner/Project/issues/8
+sudo erepo-patch --json gentoo-zh add 'https://github.com/gentoo-zh/overlay/pull/123'
+sudo erepo-patch gentoo-zh add 'https://github.com/gentoo-zh/overlay/pull/123/commits/e4bda9ab397863e84992cd41604e60d7e3d01151'
+sudo erepo-patch add 'https://github.com/gentoo-zh/overlay' --author 'https://github.com/Alice'
+sudo erepo-patch gentoo add 'https://github.com/gentoo/gentoo/pull/123'
+sudo erepo-patch gentoo add 'https://codeberg.org/gentoo/gentoo/pulls/123'
 ```
 
-The first two examples are alternative spellings of one registration; do not run both without `--force`. Full GitHub, GitLab and Codeberg PR/MR and commit URLs are supported. Add an explicit target repository before `add` when it is not `gentoo-zh`. The URL selects the source; Portage selects the target path. Non-default shorthand requires a recognizable forge project in the repository's sync URI. `gentoozh` is an alias only for `gentoo-zh`.
+Replace the example numbers, SHA, and login with the actual values. GitHub, GitLab and Codeberg URLs can be pasted with `http://`, a recognized `www.` alias, or no scheme; requests always use HTTPS. Line anchors are ignored; selectors such as GitLab's `?commit_id=` are preserved. Use `./` to explicitly identify a local path that resembles a URL or old shorthand.
 
-A PR moves with its head; a commit source pins just that commit. `--live` does **not** change either choice. Author subscriptions select all PRs **authored by** the account in one target forge project, across all states. A closed member can still be attempted, while a merged result proven present locally is skipped. The `PR` and `user` keywords ignore ASCII case; the login is checked against the platform's spelling **exactly**, including case. Paths and URL payloads are not lowercased.
+| Old `add` input | New `add` input |
+| --- | --- |
+| `PR#123` | PR/MR URL |
+| `PR#123/<sha>` | URL for the selected commit inside the PR/MR |
+| `PR/user/Alice` | Project URL followed by `--author <same-forge profile URL>` |
+
+Only new `add` invocations change. Existing registrations keep replaying as-is. To refresh one, use the new URL syntax with `--force`; do not remove and re-add it.
+
+A PR follows its current diff. A commit within a PR pins only that commit and keeps the PR's lifecycle and notifications; a standalone commit URL pins the commit without guessing a PR. `--live` does not change what is selected. An author subscription selects only requests **authored by** that account in the named project, across all states. The login must match the forge's case exactly. Closed members can still be attempted; merged changes proven present locally are skipped.
+
+### Gentoo Bugzilla attachments and links
+
+```sh
+sudo erepo-patch gentoo add 'https://bugs.gentoo.org/attachment.cgi?id=456'
+sudo erepo-patch gentoo add 'https://bugs.gentoo.org/attachment.cgi?id=456' --link 'https://bugs.gentoo.org/show_bug.cgi?id=123' --force
+sudo erepo-patch add ./Fix --link 'https://codeberg.org/Owner/Project/issues/8'
+```
+
+The first command saves that attachment's bytes and the target's current baseline. The second is an optional refresh that adds bug tracking to the same registration. Use the attachment URL to select the bytes; `--link` can monitor a bug or forge issue independently of any source. Without a link, replay does not consult Bugzilla. Marking an attachment obsolete, posting a newer one, or closing a bug does not replace the copy or make it eligible for `autoremove`. A newly closed **linked** bug pauses replay until a forced refresh acknowledges it. Public Bugzilla requests are anonymous.
 
 **Only register changes you trust.** Ebuilds can execute code when Portage uses them. Registering a moving PR trusts its future contents; subscribing by author also trusts new PRs by that account. Pin a commit to review a single immutable change.
 
 ## Ordering, baselines, and conflicts
 
-Patches run in registration order within each repository. Compatible changes to the same file stack in that order; unchanged replay does not rewrite it. Repeating `add` for the same entry is an error. `add … --force` keeps its ID and prior success evidence, refreshes its registration, and moves it to the end of that repository's queue. A local forced refresh replaces the managed copy; a remote refresh does not replace the PR's own file baseline. Neither operation immediately applies the patch.
+Patches run in registration order within each repository. Compatible changes to the same file stack in that order; unchanged replay does not rewrite it. Repeating `add` for the same entry is an error. `add … --force` keeps its ID and prior success evidence, refreshes its registration, and moves it to the end of that repository's queue. A forced refresh of a local file or Bugzilla attachment replaces its managed copy and captures the current target baseline. Refreshing a PR does not replace the PR's own file baseline. Neither operation immediately applies the patch.
 
-Strict mode verifies the last modifying commit of every touched path against the source baseline (the PR comparison base, the selected commit's parent, or the target snapshot at local registration). Changing an unrelated file does not block replay. Shallow Git history or an rsync tree can make a strict baseline unverifiable; the tool reports that rather than treating equal bytes as proof. For strict Git use, ensure the required history is present; `sync-depth = 0` avoids future shallow fetches, but an already shallow checkout may still need its history restored. Choose `--live` explicitly to skip file-history checks; it does not force incompatible hunks, bypass lifecycle checks or overwrite unrelated edits.
+Strict mode verifies the last modifying commit of every touched path against the source baseline (the PR comparison base, the selected commit's parent, or the target snapshot at registration for local files and Bugzilla attachments). Changing an unrelated file does not block replay. Shallow Git history or an rsync tree can make a strict baseline unverifiable; the tool reports that rather than treating equal bytes as proof. For strict Git use, ensure the required history is present; `sync-depth = 0` avoids future shallow fetches, but an already shallow checkout may still need its history restored. Choose `--live` explicitly to skip file-history checks; it does not force incompatible hunks, bypass lifecycle checks or overwrite unrelated edits.
 
 A directly registered PR that closes without merging, or a linked issue that closes, stops that registration until acknowledged with `add … --force`. A PR merged upstream is only retired once the synchronized target is proven to contain the change. `autoremove` removes retired registrations, not conflicts or author subscriptions. Use `remove <entry-id>` for an explicit removal. Removing a registration does not delete the original patch or reverse repository files; use an appropriate clean sync or resolve the existing changes manually.
 
@@ -79,7 +99,7 @@ sudo erepo-patch --json autoremove
 
 ## State, recovery, and removal
 
-Back up the private `/etc/erepo-patch` directory when needed. `registry.json` contains ordered registrations, last successful replay evidence, and notification cursors. Managed patch copies contain the registered bytes, not a link to the source path. `EREPO_PATCH_STATE_DIR` can select a different state directory for a controlled fixture or separate installation. Repository paths come from Portage. Do not make the state directory writable by other users.
+Back up the private `/etc/erepo-patch` directory before upgrading. Older binaries may not understand Bugzilla registrations or links; if downgrading, restore a backup compatible with the older binary before replay. `registry.json` contains ordered registrations, last successful replay evidence, and notification cursors. Managed patch copies contain the registered bytes, not a link to the source path. `EREPO_PATCH_STATE_DIR` can select a different state directory for a controlled fixture or separate installation. Repository paths come from Portage. Do not make the state directory writable by other users.
 
 If publication is interrupted, the next `apply` checks the transaction record before replay. If it cannot safely restore the prior state it reports `recovery_required` and retains `transaction.json`; inspect the affected files and reconcile the worktree before retrying. Do not blindly remove the recovery record or discard local changes.
 

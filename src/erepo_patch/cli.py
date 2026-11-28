@@ -7,14 +7,14 @@ import os
 from pathlib import Path
 import sys
 
-from . import author, forge, lifecycle
+from . import author, bugzilla, forge, lifecycle
 from .errors import PatchError
-from .portage import DEFAULT_REPO, canonical_repo, git, head, repo_path, sync_uri
+from .portage import DEFAULT_REPO, canonical_repo, git, head, repo_path
 from .portage_sync import emerge_sync, hook_deferred
 from .queue import replay_queue
 from .registry import Registry
 from .replay import parse_patch_args
-from .source import DEFAULT_UPSTREAM, SHORT_AUTHOR, SHORT_PULL, Source, parse_issue, parse_source, parse_sync_uri, pull_url
+from .source import Source, commit_url, parse_author, parse_issue, parse_source, pull_url
 from .transaction import journal_path, recover
 
 
@@ -29,11 +29,12 @@ class Parser(argparse.ArgumentParser):
 def arguments(argv: list[str], parser: Parser):
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add", allow_abbrev=False, help="Register a patch source")
-    add.add_argument("source")
+    add.add_argument("source", metavar="PATH_OR_URL", help="Local file, explicit PR/commit URL, or Gentoo Bugzilla attachment URL")
     add.add_argument("--live", action="store_true")
     add.add_argument("--patch-args", help="GNU patch matching options, e.g. --patch-args='-p0 -l'")
     add.add_argument("--force", action="store_true", help="Refresh an existing registration without applying it")
-    add.add_argument("--link", metavar="ISSUE_URL", help="Monitor an issue independently of the patch source")
+    add.add_argument("--link", metavar="ISSUE_OR_BUG_URL", help="Monitor an issue or Gentoo bug independently of the patch source")
+    add.add_argument("--author", metavar="PROFILE_URL", help="Use a project URL as the source and subscribe to this same-forge profile's authored requests")
     add.add_argument("--watch", action=argparse.BooleanOptionalAction, default=True)
     apply = commands.add_parser("apply", allow_abbrev=False, help="Replay registered patches")
     apply.add_argument("scope", nargs="?", default="all")
@@ -54,18 +55,20 @@ def result(entry: dict, status: str) -> dict:
     return record
 
 
-def register(state: Registry, repo: str, location: Path, opts) -> dict:
+def register(state: Registry, repo: str, location: Path, source: Source, issue: Source | None, opts) -> dict:
     settings = dict(force=opts.force, live=opts.live, watch=opts.watch, patch_args=parse_patch_args(opts.patch_args))
-    upstream = None
-    if SHORT_PULL.fullmatch(opts.source) or SHORT_AUTHOR.fullmatch(opts.source):
-        upstream = DEFAULT_UPSTREAM if repo == DEFAULT_REPO else parse_sync_uri(sync_uri(repo))
-    source = parse_source(opts.source, upstream=upstream)
-    issue = parse_issue(opts.link) if opts.link else None
     if source.kind == "local":
         previous = state.local_entry(repo, source.path.name)
         state.require_force(previous, opts.force, "duplicate_patch")
         fields = lifecycle.registration_fields(previous or {}, issue, opts.watch, None)
         return state.add_local(repo, source.path, baseline=head(location), **settings, **fields)
+    if source.kind == "attachment":
+        remote = {"host": source.host, "attachment": source.number}
+        previous = state.remote_entry(repo, remote)
+        state.require_force(previous, opts.force)
+        data = bugzilla.attachment(source.number)
+        fields = lifecycle.registration_fields(previous or {}, issue, opts.watch, None)
+        return state.add_attachment(repo, source.number, data, baseline=head(location), **settings, **fields)
     project = source.project.lower() if source.host == "github.com" else source.project
     if source.kind == "author":
         account = author.resolve(source)
@@ -73,21 +76,18 @@ def register(state: Registry, repo: str, location: Path, opts) -> dict:
         previous = state.remote_entry(repo, remote)
         state.require_force(previous, opts.force)
         fields = lifecycle.registration_fields(previous or {}, issue, opts.watch, None)
-        return state.add_remote(repo, name=f"PR/user/{account.login}", remote=remote, **settings, **fields)
+        return state.add_remote(repo, name=source.label, remote=remote, **settings, **fields)
     remote = dict(host=source.host, project=project, number=source.number)
     if source.kind == "pull":
         state.require_force(state.remote_entry(repo, remote), opts.force)
     pull = forge.read_pull(replace(source, kind="pull")) if source.number else None
-    name = (source.label if SHORT_PULL.fullmatch(source.label) or source.kind == "commit"
-            else pull_url(source.host, source.project, source.number))
+    name = pull_url(source.host, source.project, source.number) if source.kind == "pull" else source.label
     options = {}
     if source.kind == "commit":
         commit, parent = forge.read_commit(source)
         remote["commit"] = commit
         options["parent"] = parent
-        if not SHORT_PULL.fullmatch(source.label):
-            endpoint = "/-/commit/" if source.host == "gitlab.com" else "/commit/"
-            name = f"https://{source.host}/{source.project}{endpoint}{commit}"
+        name = commit_url(source.host, source.project, commit, source.number)
     previous = state.remote_entry(repo, remote)
     state.require_force(previous, opts.force)
     fields = lifecycle.registration_fields(previous or {}, issue, opts.watch, pull)
@@ -126,15 +126,15 @@ def observe_entry(state: Registry, entry: dict, report: dict, notice,
         cursor.update(changes)
         if observation.state == "open" and entry.get("issue_state") == "closed":
             cursor["issue_state"] = "open"
-    lifecycle.announce_updates(report, updates, notice)
     record_fields(state, entry, cursor)
+    lifecycle.announce_updates(report, updates, notice)
     lifecycle.check_closure(entry, source, pull, issue, observation)
 
 
 def replay_entry(location: Path, state: Registry, entry: dict, report: dict, notice) -> str | tuple[bytes, str | None]:
     if entry.get("retired"):
         return "retired"
-    if entry["kind"] == "local":
+    if entry["kind"] in {"local", "attachment"}:
         observe_entry(state, entry, report, notice)
         return state.patch_path(entry).read_bytes(), entry["baseline"]
     source = Source(entry["kind"], entry["name"], **entry["remote"])
@@ -264,9 +264,11 @@ def main(argv: list[str] | None = None) -> int:
         report["command"] = opts.command
         state = Registry(Path(os.environ.get("EREPO_PATCH_STATE_DIR", "/etc/erepo-patch")))
         if opts.command == "add":
+            source = parse_author(opts.source, opts.author) if opts.author is not None else parse_source(opts.source)
+            issue = parse_issue(opts.link) if opts.link is not None else None
             location = repo_path(repo)
             with state.lock():
-                entry = register(state, repo, location, opts)
+                entry = register(state, repo, location, source, issue, opts)
             report["results"].append(result(entry, "added"))
         elif opts.command in {"apply", "sync"}:
             scope = "all" if opts.command == "sync" else opts.scope

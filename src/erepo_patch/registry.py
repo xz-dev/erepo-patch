@@ -11,6 +11,7 @@ import tempfile
 from uuid import uuid4
 
 from .errors import PatchError
+from .source import BUGZILLA_HOST, attachment_url
 
 
 def private_dir(path: Path) -> None:
@@ -74,6 +75,9 @@ class Registry:
 
     def patch_path(self, entry: dict) -> Path:
         patches = self.path / "patches"
+        if entry["kind"] == "attachment":
+            remote = entry["remote"]
+            return patches / ".attachments" / entry["repo"] / remote["host"] / str(remote["attachment"]) / entry["copy"] / "patch"
         if entry.get("copy"):
             return patches / ".versions" / entry["repo"] / entry["copy"] / entry["name"]
         return patches / entry["repo"] / entry["name"]
@@ -105,7 +109,7 @@ class Registry:
             raise PatchError("unknown_entry", f"No entry with ID {entry_id!r}")
         self.entries.remove(entry)
         self.save()
-        if entry["kind"] == "local":
+        if entry["kind"] in {"local", "attachment"}:
             self.discard_copy(entry)
         return entry
 
@@ -131,6 +135,45 @@ class Registry:
         return next((entry for entry in self.entries if entry["kind"] == "local"
                      and (entry["repo"], entry["name"]) == (repository, name)), None)
 
+    @contextmanager
+    def publish_copy(self, existing: dict | None, entry: dict):
+        destination = self.patch_path(entry)
+        parent = self.path
+        for part in destination.parent.relative_to(parent).parts:
+            parent /= part
+            private_dir(parent)
+        try:
+            with atomic_file(destination) as stream:
+                yield stream
+        except (OSError, PatchError) as error:
+            if entry.get("copy"):
+                with suppress(OSError):
+                    self.discard_copy(entry)
+            if isinstance(error, PatchError):
+                raise
+            raise PatchError("source_io", f"Cannot store {entry['name']!r}: {error.strerror or 'write failed'}") from error
+        try:
+            self.put(existing, entry)
+        except (OSError, ValueError):
+            with suppress(OSError):
+                self.discard_copy(entry)
+            raise
+        if existing:
+            with suppress(OSError):
+                self.discard_copy(existing)
+
+    def add_attachment(self, repository: str, attachment_id: int, data: bytes, *, baseline: str | None,
+                       force: bool = False, **options) -> dict:
+        remote = {"host": BUGZILLA_HOST, "attachment": attachment_id}
+        existing = self.remote_entry(repository, remote)
+        self.require_force(existing, force)
+        entry = dict(existing or {}, id=existing["id"] if existing else uuid4().hex, repo=repository,
+                     kind="attachment", name=attachment_url(attachment_id), remote=remote,
+                     baseline=baseline, copy=uuid4().hex, **options)
+        with self.publish_copy(existing, entry) as stream:
+            stream.write(data)
+        return entry
+
     def add_local(self, repository: str, source: Path, *, baseline: str | None, force: bool = False, **options) -> dict:
         name = source.name
         if name in {"", ".", ".."}:
@@ -141,32 +184,10 @@ class Registry:
                      kind="local", name=name, baseline=baseline, **options)
         if existing:
             entry["copy"] = uuid4().hex
-        destination = self.patch_path(entry)
-        parent = self.path
-        for part in destination.parent.relative_to(parent).parts:
-            parent /= part
-            private_dir(parent)
-        try:
+        with self.publish_copy(existing, entry) as stream:
             fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as original:
                 if not stat.S_ISREG(os.fstat(original.fileno()).st_mode):
                     raise PatchError("invalid_source", f"{name!r} is not a readable regular file")
-                with atomic_file(destination) as stream:
-                    shutil.copyfileobj(original, stream)
-        except (OSError, PatchError) as error:
-            if existing:
-                with suppress(OSError):
-                    self.discard_copy(entry)
-            if isinstance(error, PatchError):
-                raise
-            raise PatchError("source_io", f"Cannot copy {name!r}: {error.strerror}") from error
-        try:
-            self.put(existing, entry)
-        except (OSError, ValueError):
-            with suppress(OSError):
-                self.discard_copy(entry)
-            raise
-        if existing:
-            with suppress(OSError):
-                self.discard_copy(existing)
+                shutil.copyfileobj(original, stream)
         return entry

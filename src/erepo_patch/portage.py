@@ -1,6 +1,5 @@
 """Discover synchronized repositories without assuming Portage's layout."""
 
-from configparser import ConfigParser
 import os
 from pathlib import Path
 import re
@@ -28,17 +27,6 @@ def repo_path(name: str) -> Path:
     if result.returncode or not location.is_absolute() or not location.is_dir():
         raise PatchError("unknown_repo", f"Portage did not locate repository {name!r}")
     return location.resolve()
-
-
-def sync_uri(name: str) -> str:
-    process = subprocess.run(
-        ["portageq", "repos_config", os.environ.get("EROOT", "/")],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
-    )
-    config = ConfigParser(interpolation=None)
-    if process.returncode == 0:
-        config.read_string(process.stdout)
-    return config.get(name, "sync-uri", fallback="")
 
 
 def git(path: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
