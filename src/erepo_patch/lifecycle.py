@@ -24,19 +24,33 @@ def linked_issue(entry: dict) -> Source | None:
     return Source("issue", url, **link)
 
 
-def registration_fields(old: dict, issue: Source | None, watch: bool, pull: forge.Pull | None) -> dict:
+def registration_fields(
+    old: dict, issue: Source | None, watch: bool, pull: forge.Pull | None
+) -> dict:
     link = None
     if issue:
         link = {"host": issue.host, "number": issue.number}
         if issue.kind != "bug":
             link["project"] = issue.project
-    fields = {"linked_issue": link, "issue_state": None, "seen_issue_comment": None,
-              "seen_pr_head": None, "retired": False}
+    fields = {
+        "linked_issue": link,
+        "issue_state": None,
+        "seen_issue_comment": None,
+        "seen_pr_head": None,
+        "retired": False,
+    }
     if pull and watch:
-        fields["seen_pr_head"] = old.get("seen_pr_head") if old.get("watch") else pull.head
+        fields["seen_pr_head"] = (
+            old.get("seen_pr_head") if old.get("watch") else pull.head
+        )
         fields["seen_pr_head"] = fields["seen_pr_head"] or pull.head
     if issue:
-        preserve = watch and old.get("watch") and old.get("linked_issue") == link and "seen_issue_comment" in old
+        preserve = (
+            watch
+            and old.get("watch")
+            and old.get("linked_issue") == link
+            and "seen_issue_comment" in old
+        )
         observation = observe_issue(issue, watch=watch and not preserve)
         fields["issue_state"] = observation.state
         if preserve:
@@ -75,10 +89,14 @@ def comment_position(comment: forge.Comment) -> tuple[datetime, int]:
             raise ValueError
         return value.astimezone(timezone.utc), comment.id
     except ValueError as error:
-        raise PatchError("forge_response", "Issue comment has an invalid creation timestamp") from error
+        raise PatchError(
+            "forge_response", "Issue comment has an invalid creation timestamp"
+        ) from error
 
 
-def issue_watch(entry: dict, issue: Source, observation: IssueObservation) -> tuple[list[dict], dict]:
+def issue_watch(
+    entry: dict, issue: Source, observation: IssueObservation
+) -> tuple[list[dict], dict]:
     if not entry["watch"]:
         return [], {}
     ordered = sorted(observation.comments, key=comment_position)
@@ -90,18 +108,28 @@ def issue_watch(entry: dict, issue: Source, observation: IssueObservation) -> tu
     else:
         try:
             boundary = datetime.fromisoformat(cursor[0]), cursor[1]
-            fresh = [comment for comment in ordered if comment_position(comment) > boundary]
+            fresh = [
+                comment for comment in ordered if comment_position(comment) > boundary
+            ]
         except (ValueError, TypeError, IndexError) as error:
-            raise PatchError("invalid_state", "Invalid issue notification cursor") from error
+            raise PatchError(
+                "invalid_state", "Invalid issue notification cursor"
+            ) from error
     if not fresh:
         return [], {}
     date, number = comment_position(fresh[-1])
-    update = {"type": "issue_update", "issue_url": issue.label, "first_new_comment_url": fresh[0].url}
+    update = {
+        "type": "issue_update",
+        "issue_url": issue.label,
+        "first_new_comment_url": fresh[0].url,
+    }
     updates = [update] if "seen_issue_comment" in entry else []
     return updates, {"seen_issue_comment": [date.isoformat(), number]}
 
 
-def pull_watch(entry: dict, source: Source, pull: forge.Pull) -> tuple[list[dict], dict]:
+def pull_watch(
+    entry: dict, source: Source, pull: forge.Pull
+) -> tuple[list[dict], dict]:
     if not entry["watch"]:
         return [], {}
     previous = entry.get("seen_pr_head")
@@ -109,19 +137,41 @@ def pull_watch(entry: dict, source: Source, pull: forge.Pull) -> tuple[list[dict
         return [], {}
     updates = []
     if previous:
-        updates.append({"type": "pr_update", "pr_url": pull_url(source.host, source.project, source.number),
-                        "from_commit": previous, "to_commit": pull.head,
-                        "compare_url": forge.compare_url(source, previous, pull.head)})
+        updates.append(
+            {
+                "type": "pr_update",
+                "pr_url": pull_url(source.host, source.project, source.number),
+                "from_commit": previous,
+                "to_commit": pull.head,
+                "compare_url": forge.compare_url(source, previous, pull.head),
+            }
+        )
     return updates, {"seen_pr_head": pull.head}
 
 
-def check_closure(entry: dict, source: Source | None, pull: forge.Pull | None,
-                  issue: Source | None, observation: IssueObservation | None) -> None:
+def check_closure(
+    entry: dict,
+    source: Source | None,
+    pull: forge.Pull | None,
+    issue: Source | None,
+    observation: IssueObservation | None,
+) -> None:
     member = bool(entry.get("subscription"))
     if pull and not member:
         if pull.state == "merged":
             return
         if pull.state == "closed" and entry.get("pr_state") != "closed":
-            raise PatchError("pr_state_conflict", f"{source.label} closed without merging; re-add with --force to confirm")
-    if issue and observation and observation.state == "closed" and entry.get("issue_state") != "closed":
-        raise PatchError("issue_state_conflict", f"Issue state changed: {issue.label} closed; re-add with --force to confirm")
+            raise PatchError(
+                "pr_state_conflict",
+                f"{source.label} closed without merging; re-add with --force to confirm",
+            )
+    if (
+        issue
+        and observation
+        and observation.state == "closed"
+        and entry.get("issue_state") != "closed"
+    ):
+        raise PatchError(
+            "issue_state_conflict",
+            f"Issue state changed: {issue.label} closed; re-add with --force to confirm",
+        )

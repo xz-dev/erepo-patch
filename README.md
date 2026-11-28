@@ -107,7 +107,11 @@ To uninstall, remove `/etc/portage/postsync.d/10-erepo-patch` first, then the sy
 
 ## Tests
 
+GitHub Actions checks installation on Python 3.10–3.14 and runs Ruff lint and format checks on pushes and pull requests. To run the same Ruff checks locally with `uvx`, then run the unit tests:
+
 ```sh
+uvx ruff@0.17.6 check
+uvx ruff@0.17.6 format --check --diff
 python3 -m unittest discover -s tests
 ```
 

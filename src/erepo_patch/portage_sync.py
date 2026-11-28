@@ -25,13 +25,22 @@ def hook_deferred() -> bool:
     try:
         path = Path(name)
         directory = path.parent.lstat()
-        if (not path.is_absolute() or path.name != "invocation.json" or not stat.S_ISDIR(directory.st_mode)
-                or directory.st_uid != os.geteuid() or directory.st_mode & 0o077):
+        if (
+            not path.is_absolute()
+            or path.name != "invocation.json"
+            or not stat.S_ISDIR(directory.st_mode)
+            or directory.st_uid != os.geteuid()
+            or directory.st_mode & 0o077
+        ):
             return False
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             marker = os.fstat(stream.fileno())
-            if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.geteuid() or marker.st_mode & 0o077:
+            if (
+                not stat.S_ISREG(marker.st_mode)
+                or marker.st_uid != os.geteuid()
+                or marker.st_mode & 0o077
+            ):
                 return False
             data = json.loads(stream.read(4096))
         child = int(data["pid"])
@@ -53,8 +62,11 @@ def emerge_sync(json_mode: bool) -> int:
     with tempfile.TemporaryDirectory(prefix="erepo-sync-") as temporary:
         marker = str(Path(temporary) / "invocation.json")
         output = sys.stderr if json_mode else None
-        return subprocess.run([sys.executable, "-m", "erepo_patch.portage_sync", marker],
-                              stdout=output, check=False).returncode
+        return subprocess.run(
+            [sys.executable, "-m", "erepo_patch.portage_sync", marker],
+            stdout=output,
+            check=False,
+        ).returncode
 
 
 def exec_emerge(marker: str) -> None:

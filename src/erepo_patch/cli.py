@@ -14,7 +14,14 @@ from .portage_sync import emerge_sync, hook_deferred
 from .queue import replay_queue
 from .registry import Registry
 from .replay import parse_patch_args
-from .source import Source, commit_url, parse_author, parse_issue, parse_source, pull_url
+from .source import (
+    Source,
+    commit_url,
+    parse_author,
+    parse_issue,
+    parse_source,
+    pull_url,
+)
 from .transaction import journal_path, recover
 
 
@@ -29,59 +36,118 @@ class Parser(argparse.ArgumentParser):
 def arguments(argv: list[str], parser: Parser):
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add", allow_abbrev=False, help="Register a patch source")
-    add.add_argument("source", metavar="PATH_OR_URL", help="Local file, explicit PR/commit URL, or Gentoo Bugzilla attachment URL")
+    add.add_argument(
+        "source",
+        metavar="PATH_OR_URL",
+        help="Local file, explicit PR/commit URL, or Gentoo Bugzilla attachment URL",
+    )
     add.add_argument("--live", action="store_true")
-    add.add_argument("--patch-args", help="GNU patch matching options, e.g. --patch-args='-p0 -l'")
-    add.add_argument("--force", action="store_true", help="Refresh an existing registration without applying it")
-    add.add_argument("--link", metavar="ISSUE_OR_BUG_URL", help="Monitor an issue or Gentoo bug independently of the patch source")
-    add.add_argument("--author", metavar="PROFILE_URL", help="Use a project URL as the source and subscribe to this same-forge profile's authored requests")
+    add.add_argument(
+        "--patch-args", help="GNU patch matching options, e.g. --patch-args='-p0 -l'"
+    )
+    add.add_argument(
+        "--force",
+        action="store_true",
+        help="Refresh an existing registration without applying it",
+    )
+    add.add_argument(
+        "--link",
+        metavar="ISSUE_OR_BUG_URL",
+        help="Monitor an issue or Gentoo bug independently of the patch source",
+    )
+    add.add_argument(
+        "--author",
+        metavar="PROFILE_URL",
+        help="Use a project URL as the source and subscribe to this same-forge profile's authored requests",
+    )
     add.add_argument("--watch", action=argparse.BooleanOptionalAction, default=True)
-    apply = commands.add_parser("apply", allow_abbrev=False, help="Replay registered patches")
+    apply = commands.add_parser(
+        "apply", allow_abbrev=False, help="Replay registered patches"
+    )
     apply.add_argument("scope", nargs="?", default="all")
-    commands.add_parser("sync", allow_abbrev=False, help="Run emerge --sync then replay on success")
-    remove = commands.add_parser("remove", allow_abbrev=False, help="Unregister a patch by entry ID")
+    commands.add_parser(
+        "sync", allow_abbrev=False, help="Run emerge --sync then replay on success"
+    )
+    remove = commands.add_parser(
+        "remove", allow_abbrev=False, help="Unregister a patch by entry ID"
+    )
     remove.add_argument("entry_id")
-    commands.add_parser("autoremove", allow_abbrev=False, help="Remove registrations confirmed locally incorporated")
+    commands.add_parser(
+        "autoremove",
+        allow_abbrev=False,
+        help="Remove registrations confirmed locally incorporated",
+    )
     repo = DEFAULT_REPO
-    if len(argv) >= 2 and argv[1] == "add" and not argv[0].startswith("-") and argv[0] not in commands.choices:
+    if (
+        len(argv) >= 2
+        and argv[1] == "add"
+        and not argv[0].startswith("-")
+        and argv[0] not in commands.choices
+    ):
         repo = canonical_repo(argv.pop(0))
     return parser.parse_args(argv), repo
 
 
 def result(entry: dict, status: str) -> dict:
-    record = dict(id=entry["id"], repo=entry["repo"], source=entry["name"], status=status)
+    record = dict(
+        id=entry["id"], repo=entry["repo"], source=entry["name"], status=status
+    )
     if entry.get("subscription"):
         record["subscription"] = entry["subscription"]
     return record
 
 
-def register(state: Registry, repo: str, location: Path, source: Source, issue: Source | None, opts) -> dict:
-    settings = dict(force=opts.force, live=opts.live, watch=opts.watch, patch_args=parse_patch_args(opts.patch_args))
+def register(
+    state: Registry,
+    repo: str,
+    location: Path,
+    source: Source,
+    issue: Source | None,
+    opts,
+) -> dict:
+    settings = dict(
+        force=opts.force,
+        live=opts.live,
+        watch=opts.watch,
+        patch_args=parse_patch_args(opts.patch_args),
+    )
     if source.kind == "local":
         previous = state.local_entry(repo, source.path.name)
         state.require_force(previous, opts.force, "duplicate_patch")
         fields = lifecycle.registration_fields(previous or {}, issue, opts.watch, None)
-        return state.add_local(repo, source.path, baseline=head(location), **settings, **fields)
+        return state.add_local(
+            repo, source.path, baseline=head(location), **settings, **fields
+        )
     if source.kind == "attachment":
         remote = {"host": source.host, "attachment": source.number}
         previous = state.remote_entry(repo, remote)
         state.require_force(previous, opts.force)
         data = bugzilla.attachment(source.number)
         fields = lifecycle.registration_fields(previous or {}, issue, opts.watch, None)
-        return state.add_attachment(repo, source.number, data, baseline=head(location), **settings, **fields)
+        return state.add_attachment(
+            repo, source.number, data, baseline=head(location), **settings, **fields
+        )
     project = source.project.lower() if source.host == "github.com" else source.project
     if source.kind == "author":
         account = author.resolve(source)
-        remote = dict(host=source.host, project=project, author_id=account.id, login=account.login)
+        remote = dict(
+            host=source.host, project=project, author_id=account.id, login=account.login
+        )
         previous = state.remote_entry(repo, remote)
         state.require_force(previous, opts.force)
         fields = lifecycle.registration_fields(previous or {}, issue, opts.watch, None)
-        return state.add_remote(repo, name=source.label, remote=remote, **settings, **fields)
+        return state.add_remote(
+            repo, name=source.label, remote=remote, **settings, **fields
+        )
     remote = dict(host=source.host, project=project, number=source.number)
     if source.kind == "pull":
         state.require_force(state.remote_entry(repo, remote), opts.force)
     pull = forge.read_pull(replace(source, kind="pull")) if source.number else None
-    name = pull_url(source.host, source.project, source.number) if source.kind == "pull" else source.label
+    name = (
+        pull_url(source.host, source.project, source.number)
+        if source.kind == "pull"
+        else source.label
+    )
     options = {}
     if source.kind == "commit":
         commit, parent = forge.read_commit(source)
@@ -91,8 +157,15 @@ def register(state: Registry, repo: str, location: Path, source: Source, issue: 
     previous = state.remote_entry(repo, remote)
     state.require_force(previous, opts.force)
     fields = lifecycle.registration_fields(previous or {}, issue, opts.watch, pull)
-    return state.add_remote(repo, name=name, remote=remote, pr_state=pull.state if pull else None,
-                            **settings, **options, **fields)
+    return state.add_remote(
+        repo,
+        name=name,
+        remote=remote,
+        pr_state=pull.state if pull else None,
+        **settings,
+        **options,
+        **fields,
+    )
 
 
 def record_fields(state: Registry, entry: dict, fields: dict) -> None:
@@ -108,8 +181,14 @@ def record_fields(state: Registry, entry: dict, fields: dict) -> None:
         raise
 
 
-def observe_entry(state: Registry, entry: dict, report: dict, notice,
-                  source: Source | None = None, pull: forge.Pull | None = None) -> None:
+def observe_entry(
+    state: Registry,
+    entry: dict,
+    report: dict,
+    notice,
+    source: Source | None = None,
+    pull: forge.Pull | None = None,
+) -> None:
     issue = lifecycle.linked_issue(entry)
     updates, cursor = [], {}
     if pull:
@@ -131,7 +210,9 @@ def observe_entry(state: Registry, entry: dict, report: dict, notice,
     lifecycle.check_closure(entry, source, pull, issue, observation)
 
 
-def replay_entry(location: Path, state: Registry, entry: dict, report: dict, notice) -> str | tuple[bytes, str | None]:
+def replay_entry(
+    location: Path, state: Registry, entry: dict, report: dict, notice
+) -> str | tuple[bytes, str | None]:
     if entry.get("retired"):
         return "retired"
     if entry["kind"] in {"local", "attachment"}:
@@ -142,7 +223,12 @@ def replay_entry(location: Path, state: Registry, entry: dict, report: dict, not
     observe_entry(state, entry, report, notice, source, pull)
     revision = head(location)
     merged = source.commit if source.commit else pull.merged_commit
-    if merged and revision and git(location, "merge-base", "--is-ancestor", merged, revision).returncode == 0:
+    if (
+        merged
+        and revision
+        and git(location, "merge-base", "--is-ancestor", merged, revision).returncode
+        == 0
+    ):
         if pull and pull.state == "merged" and not entry.get("subscription"):
             record_fields(state, entry, {"retired": True})
             return "retired"
@@ -156,7 +242,11 @@ def replay_entry(location: Path, state: Registry, entry: dict, report: dict, not
 
 def failed_entry(entry: dict, report: dict, error) -> None:
     report["results"].append(result(entry, "failed"))
-    report["errors"].append(dict(code=getattr(error, "code", "io_error"), message=str(error), id=entry["id"]))
+    report["errors"].append(
+        dict(
+            code=getattr(error, "code", "io_error"), message=str(error), id=entry["id"]
+        )
+    )
 
 
 def replay_author(state: Registry, entry: dict, report: dict, notice) -> list[dict]:
@@ -172,9 +262,17 @@ def replay_author(state: Registry, entry: dict, report: dict, notice) -> list[di
             notice(f"author initial: {entry['name']}: {len(current)} PR(s)")
         for row in changes:
             transition = f"{row['old_state'] or '-'} → {row['new_state'] or '-'}"
-            notice(f"author {row['type']}: {entry['name']}: {row['url']} ({transition})")
-        report["preflight"].append({"id": entry["id"], "source": entry["name"],
-                                    "initial": previous is None, "changes": changes})
+            notice(
+                f"author {row['type']}: {entry['name']}: {row['url']} ({transition})"
+            )
+        report["preflight"].append(
+            {
+                "id": entry["id"],
+                "source": entry["name"],
+                "initial": previous is None,
+                "changes": changes,
+            }
+        )
         entry["member_snapshot"] = current
         try:
             state.save()
@@ -188,10 +286,17 @@ def replay_author(state: Registry, entry: dict, report: dict, notice) -> list[di
     selected = []
     for member in members:
         child = records.setdefault(str(member.number), {})
-        child.update(id=f"{entry['id']}:{member.number}", kind="pull", subscription=entry["id"], repo=entry["repo"],
-                     remote=dict(host=host, project=project, number=member.number),
-                     name=pull_url(host, project, member.number), live=entry["live"], watch=entry["watch"],
-                     patch_args=entry.get("patch_args"))
+        child.update(
+            id=f"{entry['id']}:{member.number}",
+            kind="pull",
+            subscription=entry["id"],
+            repo=entry["repo"],
+            remote=dict(host=host, project=project, number=member.number),
+            name=pull_url(host, project, member.number),
+            live=entry["live"],
+            watch=entry["watch"],
+            patch_args=entry.get("patch_args"),
+        )
         selected.append(child)
     return selected
 
@@ -214,7 +319,11 @@ def apply_registered(state: Registry, scope: str, report: dict, notice) -> None:
         pending, collected = [], []
         for entry in entries:
             try:
-                members = replay_author(state, entry, report, notice) if entry["kind"] == "author" else [entry]
+                members = (
+                    replay_author(state, entry, report, notice)
+                    if entry["kind"] == "author"
+                    else [entry]
+                )
             except (PatchError, OSError) as error:
                 collected.append((entry, error))
                 continue
@@ -247,7 +356,18 @@ def main(argv: list[str] | None = None) -> int:
     if argv == ["_post-sync"]:
         if hook_deferred():
             if json_mode:
-                print(json.dumps({"command": "apply", "ok": True, "results": [], "updates": [], "preflight": [], "errors": []}))
+                print(
+                    json.dumps(
+                        {
+                            "command": "apply",
+                            "ok": True,
+                            "results": [],
+                            "updates": [],
+                            "preflight": [],
+                            "errors": [],
+                        }
+                    )
+                )
             return 0
         argv = ["apply", "all"]
     parser = Parser(
@@ -255,16 +375,24 @@ def main(argv: list[str] | None = None) -> int:
         description="Replay temporary patches in Gentoo Portage repositories.",
         allow_abbrev=False,
     )
-    report = dict(command=None, ok=True, results=[], updates=[], preflight=[], errors=[])
+    report = dict(
+        command=None, ok=True, results=[], updates=[], preflight=[], errors=[]
+    )
     try:
-        before_end = argv[:argv.index("--")] if "--" in argv else argv
+        before_end = argv[: argv.index("--")] if "--" in argv else argv
         if "--json" in before_end:
             raise PatchError("usage", "--json must be the first argument")
         opts, repo = arguments(argv, parser)
         report["command"] = opts.command
-        state = Registry(Path(os.environ.get("EREPO_PATCH_STATE_DIR", "/etc/erepo-patch")))
+        state = Registry(
+            Path(os.environ.get("EREPO_PATCH_STATE_DIR", "/etc/erepo-patch"))
+        )
         if opts.command == "add":
-            source = parse_author(opts.source, opts.author) if opts.author is not None else parse_source(opts.source)
+            source = (
+                parse_author(opts.source, opts.author)
+                if opts.author is not None
+                else parse_source(opts.source)
+            )
             issue = parse_issue(opts.link) if opts.link is not None else None
             location = repo_path(repo)
             with state.lock():
@@ -276,17 +404,32 @@ def main(argv: list[str] | None = None) -> int:
                 exit_code = emerge_sync(json_mode)
                 report["sync_exit_code"] = exit_code
                 if exit_code:
-                    raise PatchError("sync_failed", f"emerge --sync exited with status {exit_code}; patches not replayed")
+                    raise PatchError(
+                        "sync_failed",
+                        f"emerge --sync exited with status {exit_code}; patches not replayed",
+                    )
             with state.lock():
-                apply_registered(state, scope, report,
-                                 lambda message: print(message, file=sys.stderr if json_mode else sys.stdout, flush=True))
+                apply_registered(
+                    state,
+                    scope,
+                    report,
+                    lambda message: print(
+                        message,
+                        file=sys.stderr if json_mode else sys.stdout,
+                        flush=True,
+                    ),
+                )
         elif opts.command == "remove":
             with state.lock():
                 entry = state.remove(opts.entry_id)
             report["results"].append(result(entry, "removed"))
         elif opts.command == "autoremove":
             with state.lock():
-                retired_ids = [entry["id"] for entry in state.entries if entry.get("retired") and entry["kind"] != "author"]
+                retired_ids = [
+                    entry["id"]
+                    for entry in state.entries
+                    if entry.get("retired") and entry["kind"] != "author"
+                ]
                 for entry_id in retired_ids:
                     report["results"].append(result(state.remove(entry_id), "removed"))
     except PatchError as error:

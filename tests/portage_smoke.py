@@ -13,9 +13,22 @@ import tempfile
 
 
 def git(directory, *args):
-    subprocess.run(["git", "-C", str(directory), "-c", "user.name=Portage Smoke",
-                    "-c", "user.email=smoke@example.invalid", "-c", "commit.gpgSign=false", *args],
-                   check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(directory),
+            "-c",
+            "user.name=Portage Smoke",
+            "-c",
+            "user.email=smoke@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+    )
 
 
 def upstream(root, name):
@@ -55,44 +68,97 @@ def fixture(base, origins, mode, wrapped):
     for name in names:
         checkout = directory / f"checkout-{name}"
         git(directory, "clone", "-q", origins[name].as_uri(), str(checkout))
-        remote = base / "missing-upstream" if mode == "failed" or name == "failed-extra" else origins[name]
+        remote = (
+            base / "missing-upstream"
+            if mode == "failed" or name == "failed-extra"
+            else origins[name]
+        )
         git(checkout, "remote", "set-url", "origin", remote.as_uri())
         volatile = "true" if mode == "volatile-advance" else "false"
         depth = "sync-depth = 0\n" if mode in {"advance", "volatile-advance"} else ""
-        sync_uri = "https://github.com/gentoo-mirror/gentoo.git" if name == "gentoo" else remote.as_uri()
-        repos += (f"[{name}]\nlocation = {checkout}\nsync-type = git\nsync-uri = {sync_uri}\n"
-                  f"auto-sync = yes\nvolatile = {volatile}\n{depth}")
+        sync_uri = (
+            "https://github.com/gentoo-mirror/gentoo.git"
+            if name == "gentoo"
+            else remote.as_uri()
+        )
+        repos += (
+            f"[{name}]\nlocation = {checkout}\nsync-type = git\nsync-uri = {sync_uri}\n"
+            f"auto-sync = yes\nvolatile = {volatile}\n{depth}"
+        )
     (conf / "repos.conf").write_text(repos)
     source = directory / "Fix"
-    source.write_text("--- example.ebuild\n+++ example.ebuild\n@@ -1 +1 @@\n-left right\n+patched\n")
+    source.write_text(
+        "--- example.ebuild\n+++ example.ebuild\n@@ -1 +1 @@\n-left right\n+patched\n"
+    )
     bindir = directory / "bin"
     bindir.mkdir()
     portageq = bindir / "portageq"
     log = directory / "replay-paths"
-    portageq.write_text(f'''#!/bin/sh
+    portageq.write_text(f"""#!/bin/sh
 if [ "$1" = get_repo_path ] && [ "$3" = gentoo-zh ]; then
     printf '%s\n' "$3" >> '{log}'
 fi
 exec /usr/bin/portageq "$@"
-''')
+""")
     portageq.chmod(0o755)
     root = str(directory / "target") + "/"
     environment = {
-        "PATH": f"{bindir}:{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": str(directory), "TMPDIR": str(directory),
-        "LC_ALL": "C", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": str(directory / "git-system"),
-        "ROOT": root, "EROOT": root, "PORTAGE_CONFIGROOT": str(directory / "config") + "/",
-        "PORTAGE_REPOSITORIES": repos, "PORTAGE_TMPDIR": str(directory), "PORTAGE_USERNAME": "root",
-        "PORTAGE_GRPNAME": "root", "EREPO_PATCH_STATE_DIR": str(directory / "state"),
+        "PATH": f"{bindir}:{Path(sys.executable).parent}:/usr/bin:/bin",
+        "HOME": str(directory),
+        "TMPDIR": str(directory),
+        "LC_ALL": "C",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": str(directory / "git-system"),
+        "ROOT": root,
+        "EROOT": root,
+        "PORTAGE_CONFIGROOT": str(directory / "config") + "/",
+        "PORTAGE_REPOSITORIES": repos,
+        "PORTAGE_TMPDIR": str(directory),
+        "PORTAGE_USERNAME": "root",
+        "PORTAGE_GRPNAME": "root",
+        "EREPO_PATCH_STATE_DIR": str(directory / "state"),
     }
-    sandbox = ["bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0", "--ro-bind", "/", "/",
-               "--bind", str(base), str(base), "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run",
-               "--tmpfs", "/var/db", "--tmpfs", "/var/cache", "--tmpfs", "/var/log", "--tmpfs", "/var/lib", "--dir", "/var/db/pkg",
-               "--chdir", str(directory), "--clearenv"]
+    sandbox = [
+        "bwrap",
+        "--unshare-all",
+        "--die-with-parent",
+        "--uid",
+        "0",
+        "--gid",
+        "0",
+        "--ro-bind",
+        "/",
+        "/",
+        "--bind",
+        str(base),
+        str(base),
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/run",
+        "--tmpfs",
+        "/var/db",
+        "--tmpfs",
+        "/var/cache",
+        "--tmpfs",
+        "/var/log",
+        "--tmpfs",
+        "/var/lib",
+        "--dir",
+        "/var/db/pkg",
+        "--chdir",
+        str(directory),
+        "--clearenv",
+    ]
     for key, value in environment.items():
         sandbox.extend(["--setenv", key, value])
 
     def run(*command):
-        return subprocess.run([*sandbox, "--", *command], text=True, capture_output=True, timeout=30)
+        return subprocess.run(
+            [*sandbox, "--", *command], text=True, capture_output=True, timeout=30
+        )
 
     if mode == "explicit-sources":
         explicit_sources(directory, run)
@@ -107,9 +173,19 @@ exec /usr/bin/portageq "$@"
     log.write_text("")
     source.unlink()
     if advancing:
-        advancing_sync(directory, origins["gentoo-zh"], run, log, volatile=mode == "volatile-advance")
+        advancing_sync(
+            directory,
+            origins["gentoo-zh"],
+            run,
+            log,
+            volatile=mode == "volatile-advance",
+        )
         return
-    synced = run("erepo-patch", "--json", "sync") if wrapped else run("/usr/bin/emerge", "--sync", "--color=n")
+    synced = (
+        run("erepo-patch", "--json", "sync")
+        if wrapped
+        else run("/usr/bin/emerge", "--sync", "--color=n")
+    )
     expected_exit = 0 if mode == "success" else 1
     assert synced.returncode == expected_exit, (label, synced.stdout, synced.stderr)
     if wrapped:
@@ -117,12 +193,24 @@ exec /usr/bin/portageq "$@"
         assert report["sync_exit_code"] == expected_exit
         assert len(report["results"]) == (1 if expected_exit == 0 else 0), report
     expected_replays = 1 if not wrapped or expected_exit == 0 else 0
-    assert len(log.read_text().splitlines()) == expected_replays, (label, log.read_text(), synced.stdout, synced.stderr)
+    assert len(log.read_text().splitlines()) == expected_replays, (
+        label,
+        log.read_text(),
+        synced.stdout,
+        synced.stderr,
+    )
     current = (directory / "checkout-gentoo-zh/example.ebuild").read_text()
-    assert current == ("patched\n" if expected_replays else "left  right\n"), (label, current, synced.stderr)
-    entry, = json.loads((directory / "state/registry.json").read_text())["entries"]
+    assert current == ("patched\n" if expected_replays else "left  right\n"), (
+        label,
+        current,
+        synced.stderr,
+    )
+    (entry,) = json.loads((directory / "state/registry.json").read_text())["entries"]
     assert ("last_success" in entry) == bool(expected_replays), (label, entry)
-    print(f"{label}: sync_exit={expected_exit}, replay_count={expected_replays}", flush=True)
+    print(
+        f"{label}: sync_exit={expected_exit}, replay_count={expected_replays}",
+        flush=True,
+    )
 
 
 def explicit_sources(directory, run):
@@ -131,7 +219,7 @@ def explicit_sources(directory, run):
     config = run("/usr/bin/portageq", "repos_config", str(directory / "target") + "/")
     assert config.returncode == 0, config.stderr
     assert "sync-uri = https://github.com/gentoo-mirror/gentoo.git" in config.stdout
-    driver = dedent('''\
+    driver = dedent("""\
         from base64 import b64encode
         from unittest.mock import patch
         from erepo_patch import bugzilla, cli, forge
@@ -161,7 +249,7 @@ def explicit_sources(directory, run):
 
         with patch.object(forge, "api_read", side_effect=api), patch.object(bugzilla, "api_read", side_effect=bz):
             raise SystemExit(cli.main())
-        ''')
+        """)
 
     def add(*args):
         result = run(sys.executable, "-c", driver, "--json", *args)
@@ -174,10 +262,17 @@ def explicit_sources(directory, run):
     gentoo_cb = "https://codeberg.org/gentoo/gentoo/pulls/123"
     attachment = "https://bugs.gentoo.org/attachment.cgi?id=456"
     bug = "https://bugs.gentoo.org/show_bug.cgi?id=123"
-    for row in (add("gentoo-zh", "add", overlay + "/pull/123"),
-                add("gentoo-zh", "add", overlay + "/pull/123/commits/e4bda9ab397863e84992cd41604e60d7e3d01151"),
-                add("add", overlay, "--author", "https://github.com/Alice"),
-                add("gentoo", "add", gentoo_gh), add("gentoo", "add", gentoo_cb)):
+    for row in (
+        add("gentoo-zh", "add", overlay + "/pull/123"),
+        add(
+            "gentoo-zh",
+            "add",
+            overlay + "/pull/123/commits/e4bda9ab397863e84992cd41604e60d7e3d01151",
+        ),
+        add("add", overlay, "--author", "https://github.com/Alice"),
+        add("gentoo", "add", gentoo_gh),
+        add("gentoo", "add", gentoo_cb),
+    ):
         removed = run("erepo-patch", "--json", "remove", row["id"])
         assert removed.returncode == 0, removed.stderr
         assert json.loads(removed.stdout)["results"][0]["id"] == row["id"]
@@ -189,11 +284,19 @@ def explicit_sources(directory, run):
     assert cached.returncode == 0, (cached.stdout, cached.stderr)
     assert json.loads(cached.stdout)["results"][0]["id"] == added["id"]
     assert target.read_text() == "attached\n"
-    refreshed = add("gentoo", "add", attachment, "--link", bug, "--force", "--patch-args=-p0")
+    refreshed = add(
+        "gentoo", "add", attachment, "--link", bug, "--force", "--patch-args=-p0"
+    )
     assert refreshed["id"] == added["id"]
     rejected = run("erepo-patch", "--json", "add", "PR#123")
-    assert rejected.returncode == 2 and json.loads(rejected.stdout)["errors"][0]["code"] == "usage"
-    print("explicit-sources: URL-only registration, separate Gentoo mirror and forge projects, and offline attachment replay", flush=True)
+    assert (
+        rejected.returncode == 2
+        and json.loads(rejected.stdout)["errors"][0]["code"] == "usage"
+    )
+    print(
+        "explicit-sources: URL-only registration, separate Gentoo mirror and forge projects, and offline attachment replay",
+        flush=True,
+    )
 
 
 def advancing_sync(directory, origin, run, log, *, volatile):
@@ -211,7 +314,10 @@ def advancing_sync(directory, origin, run, log, *, volatile):
         return synced, report
 
     first, report = replay()
-    assert first.returncode == 0 and target.read_text() == "patched\n", (report, first.stderr)
+    assert first.returncode == 0 and target.read_text() == "patched\n", (
+        report,
+        first.stderr,
+    )
     first_success = json.loads(registry.read_text())["entries"][0]["last_success"]
     assert first_success["baseline"]["kind"] == "git", first_success
 
@@ -219,27 +325,45 @@ def advancing_sync(directory, origin, run, log, *, volatile):
     git(origin, "add", ".")
     git(origin, "commit", "-qm", "unrelated upstream update")
     unrelated, report = replay()
-    assert unrelated.returncode == 0 and target.read_text() == "patched\n", (report, unrelated.stderr)
+    assert unrelated.returncode == 0 and target.read_text() == "patched\n", (
+        report,
+        unrelated.stderr,
+    )
     assert (checkout / "unrelated.ebuild").read_text() == "unrelated upstream change\n"
     success = json.loads(registry.read_text())["entries"][0]["last_success"]
-    assert success["baseline"]["revision"] != first_success["baseline"]["revision"], success
+    assert success["baseline"]["revision"] != first_success["baseline"]["revision"], (
+        success
+    )
 
     (origin / target.name).write_text("upstream edited the touched file\n")
     git(origin, "add", ".")
     git(origin, "commit", "-qm", "update touched upstream file")
     conflict, report = replay(expected_sync_exit=int(volatile))
     kind = "sync_failed" if volatile else "baseline_conflict"
-    assert conflict.returncode != 0 and report["errors"][0]["code"] == kind, (report, conflict.stderr)
-    assert target.read_text() == ("patched\n" if volatile else "upstream edited the touched file\n")
+    assert conflict.returncode != 0 and report["errors"][0]["code"] == kind, (
+        report,
+        conflict.stderr,
+    )
+    assert target.read_text() == (
+        "patched\n" if volatile else "upstream edited the touched file\n"
+    )
     assert json.loads(registry.read_text())["entries"][0]["last_success"] == success
     if volatile:
-        print("volatile-advance-wrapper: Portage refused the touched update; no replay or policy override", flush=True)
+        print(
+            "volatile-advance-wrapper: Portage refused the touched update; no replay or policy override",
+            flush=True,
+        )
     else:
-        print("advance-wrapper: strict patch replayed once after unrelated update; touched update preserved", flush=True)
+        print(
+            "advance-wrapper: strict patch replayed once after unrelated update; touched update preserved",
+            flush=True,
+        )
 
 
 def main():
-    with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="erepo-portage-smoke-") as path:
+    with tempfile.TemporaryDirectory(
+        dir="/var/tmp", prefix="erepo-portage-smoke-"
+    ) as path:
         base = Path(path)
         names = ("gentoo-zh", "failed-extra")
         origins = {name: upstream(base, name) for name in names}
@@ -249,7 +373,10 @@ def main():
         for mode in ("advance", "volatile-advance"):
             isolated_origin = upstream(base / f"{mode}-origins", "gentoo-zh")
             fixture(base, {"gentoo-zh": isolated_origin}, mode, wrapped=True)
-        sources = {name: upstream(base / "source-origins", name) for name in ("gentoo-zh", "gentoo")}
+        sources = {
+            name: upstream(base / "source-origins", name)
+            for name in ("gentoo-zh", "gentoo")
+        }
         fixture(base, sources, "explicit-sources", wrapped=True)
 
 

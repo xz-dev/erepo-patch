@@ -45,11 +45,15 @@ class Registry:
     def lock(self):
         private_dir(self.path)
         lock_path = self.path / "lock"
-        with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "rb+") as lock:
+        with os.fdopen(
+            os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "rb+"
+        ) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if self.index.exists():
                 document = json.loads(self.index.read_text())
-                if document.get("version") != 1 or not isinstance(document.get("entries"), list):
+                if document.get("version") != 1 or not isinstance(
+                    document.get("entries"), list
+                ):
                     raise PatchError("invalid_state", "Unsupported registry format")
                 self.entries = document["entries"]
                 self.queues = document.get("queues", {})
@@ -77,7 +81,15 @@ class Registry:
         patches = self.path / "patches"
         if entry["kind"] == "attachment":
             remote = entry["remote"]
-            return patches / ".attachments" / entry["repo"] / remote["host"] / str(remote["attachment"]) / entry["copy"] / "patch"
+            return (
+                patches
+                / ".attachments"
+                / entry["repo"]
+                / remote["host"]
+                / str(remote["attachment"])
+                / entry["copy"]
+                / "patch"
+            )
         if entry.get("copy"):
             return patches / ".versions" / entry["repo"] / entry["copy"] / entry["name"]
         return patches / entry["repo"] / entry["name"]
@@ -115,25 +127,66 @@ class Registry:
 
     def remote_entry(self, repository: str, remote: dict) -> dict | None:
         identity = {key: value for key, value in remote.items() if key != "login"}
-        return next((e for e in self.entries if e["repo"] == repository
-                     and {k: v for k, v in e.get("remote", {}).items() if k != "login"} == identity), None)
+        return next(
+            (
+                e
+                for e in self.entries
+                if e["repo"] == repository
+                and {k: v for k, v in e.get("remote", {}).items() if k != "login"}
+                == identity
+            ),
+            None,
+        )
 
     @staticmethod
-    def require_force(existing: dict | None, force: bool, code="duplicate_registration") -> None:
+    def require_force(
+        existing: dict | None, force: bool, code="duplicate_registration"
+    ) -> None:
         if existing is not None and not force:
-            raise PatchError(code, f"{existing['repo']} already registers {existing['name']!r}; use add --force to refresh it")
+            raise PatchError(
+                code,
+                f"{existing['repo']} already registers {existing['name']!r}; use add --force to refresh it",
+            )
 
-    def add_remote(self, repository: str, *, name: str, remote: dict, force: bool = False, **options) -> dict:
+    def add_remote(
+        self,
+        repository: str,
+        *,
+        name: str,
+        remote: dict,
+        force: bool = False,
+        **options,
+    ) -> dict:
         existing = self.remote_entry(repository, remote)
         self.require_force(existing, force)
-        kind = "author" if "author_id" in remote else "commit" if remote.get("commit") else "pull"
-        entry = dict(existing or {}, id=existing["id"] if existing else uuid4().hex, repo=repository,
-                     kind=kind, name=name, remote=remote, **options)
+        kind = (
+            "author"
+            if "author_id" in remote
+            else "commit"
+            if remote.get("commit")
+            else "pull"
+        )
+        entry = dict(
+            existing or {},
+            id=existing["id"] if existing else uuid4().hex,
+            repo=repository,
+            kind=kind,
+            name=name,
+            remote=remote,
+            **options,
+        )
         return self.put(existing, entry)
 
     def local_entry(self, repository: str, name: str) -> dict | None:
-        return next((entry for entry in self.entries if entry["kind"] == "local"
-                     and (entry["repo"], entry["name"]) == (repository, name)), None)
+        return next(
+            (
+                entry
+                for entry in self.entries
+                if entry["kind"] == "local"
+                and (entry["repo"], entry["name"]) == (repository, name)
+            ),
+            None,
+        )
 
     @contextmanager
     def publish_copy(self, existing: dict | None, entry: dict):
@@ -151,7 +204,10 @@ class Registry:
                     self.discard_copy(entry)
             if isinstance(error, PatchError):
                 raise
-            raise PatchError("source_io", f"Cannot store {entry['name']!r}: {error.strerror or 'write failed'}") from error
+            raise PatchError(
+                "source_io",
+                f"Cannot store {entry['name']!r}: {error.strerror or 'write failed'}",
+            ) from error
         try:
             self.put(existing, entry)
         except (OSError, ValueError):
@@ -162,32 +218,65 @@ class Registry:
             with suppress(OSError):
                 self.discard_copy(existing)
 
-    def add_attachment(self, repository: str, attachment_id: int, data: bytes, *, baseline: str | None,
-                       force: bool = False, **options) -> dict:
+    def add_attachment(
+        self,
+        repository: str,
+        attachment_id: int,
+        data: bytes,
+        *,
+        baseline: str | None,
+        force: bool = False,
+        **options,
+    ) -> dict:
         remote = {"host": BUGZILLA_HOST, "attachment": attachment_id}
         existing = self.remote_entry(repository, remote)
         self.require_force(existing, force)
-        entry = dict(existing or {}, id=existing["id"] if existing else uuid4().hex, repo=repository,
-                     kind="attachment", name=attachment_url(attachment_id), remote=remote,
-                     baseline=baseline, copy=uuid4().hex, **options)
+        entry = dict(
+            existing or {},
+            id=existing["id"] if existing else uuid4().hex,
+            repo=repository,
+            kind="attachment",
+            name=attachment_url(attachment_id),
+            remote=remote,
+            baseline=baseline,
+            copy=uuid4().hex,
+            **options,
+        )
         with self.publish_copy(existing, entry) as stream:
             stream.write(data)
         return entry
 
-    def add_local(self, repository: str, source: Path, *, baseline: str | None, force: bool = False, **options) -> dict:
+    def add_local(
+        self,
+        repository: str,
+        source: Path,
+        *,
+        baseline: str | None,
+        force: bool = False,
+        **options,
+    ) -> dict:
         name = source.name
         if name in {"", ".", ".."}:
             raise PatchError("invalid_source", "A local source must have a filename")
         existing = self.local_entry(repository, name)
         self.require_force(existing, force, "duplicate_patch")
-        entry = dict(existing or {}, id=existing["id"] if existing else uuid4().hex, repo=repository,
-                     kind="local", name=name, baseline=baseline, **options)
+        entry = dict(
+            existing or {},
+            id=existing["id"] if existing else uuid4().hex,
+            repo=repository,
+            kind="local",
+            name=name,
+            baseline=baseline,
+            **options,
+        )
         if existing:
             entry["copy"] = uuid4().hex
         with self.publish_copy(existing, entry) as stream:
             fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as original:
                 if not stat.S_ISREG(os.fstat(original.fileno()).st_mode):
-                    raise PatchError("invalid_source", f"{name!r} is not a readable regular file")
+                    raise PatchError(
+                        "invalid_source", f"{name!r} is not a readable regular file"
+                    )
                 shutil.copyfileobj(original, stream)
         return entry

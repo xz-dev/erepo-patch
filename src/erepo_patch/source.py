@@ -10,7 +10,11 @@ from .errors import PatchError
 FORGE_HOSTS = {"github.com", "gitlab.com", "codeberg.org"}
 BUGZILLA_HOST = "bugs.gentoo.org"
 SUPPORTED_HOSTS = FORGE_HOSTS | {BUGZILLA_HOST}
-PULL_ROUTES = {"github.com": "pull", "gitlab.com": "merge_requests", "codeberg.org": "pulls"}
+PULL_ROUTES = {
+    "github.com": "pull",
+    "gitlab.com": "merge_requests",
+    "codeberg.org": "pulls",
+}
 SHA = r"[0-9a-fA-F]{7,64}"
 LEGACY_PULL = re.compile(rf"PR#([1-9][0-9]*)(?:/({SHA}))?", re.IGNORECASE | re.ASCII)
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -18,7 +22,17 @@ LEGACY_AUTHOR = re.compile(rf"PR/user/({LOGIN.pattern})", re.IGNORECASE | re.ASC
 SEGMENT = re.compile(r"[A-Za-z0-9_.-]+")
 SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
 PRESENTATION = {(), ("files",), ("changes",), ("commits",), ("diffs",)}
-RESERVED_PROFILES = {"explore", "settings", "help", "search", "users", "login", "signup", "register", "dashboard"}
+RESERVED_PROFILES = {
+    "explore",
+    "settings",
+    "help",
+    "search",
+    "users",
+    "login",
+    "signup",
+    "register",
+    "dashboard",
+}
 
 
 @dataclass(frozen=True)
@@ -40,7 +54,14 @@ class Source:
         if self.kind in {"attachment", "bug"}:
             return self.kind, self.host, self.number
         assert self.project is not None
-        return self.kind, self.host, self.project.lower(), self.number, self.commit, self.login
+        return (
+            self.kind,
+            self.host,
+            self.project.lower(),
+            self.number,
+            self.commit,
+            self.login,
+        )
 
 
 @dataclass(frozen=True)
@@ -51,11 +72,17 @@ class WebAddress:
 
 
 def invalid_source() -> PatchError:
-    return PatchError("invalid_source", "Expected an explicit pull request, commit, project, or Bugzilla attachment URL from a supported host")
+    return PatchError(
+        "invalid_source",
+        "Expected an explicit pull request, commit, project, or Bugzilla attachment URL from a supported host",
+    )
 
 
 def invalid_issue() -> PatchError:
-    return PatchError("invalid_issue", "Expected an explicit issue URL from GitHub, GitLab or Codeberg, or a Gentoo Bugzilla bug URL")
+    return PatchError(
+        "invalid_issue",
+        "Expected an explicit issue URL from GitHub, GitLab or Codeberg, or a Gentoo Bugzilla bug URL",
+    )
 
 
 def has_control(text: str) -> bool:
@@ -82,7 +109,12 @@ def web_address(text: str, error: PatchError) -> WebAddress:
     candidate = text if scheme else "https://" + text
     try:
         url = urlsplit(candidate)
-        if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None or url.password is not None:
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username is not None
+            or url.password is not None
+        ):
             raise error
         port = url.port
     except ValueError as exc:
@@ -95,7 +127,11 @@ def web_address(text: str, error: PatchError) -> WebAddress:
     host = url.hostname.removeprefix("www.")
     if host not in SUPPORTED_HOSTS:
         raise error
-    raw_parts = url.path.removeprefix("/").removesuffix("/").split("/") if url.path not in {"", "/"} else []
+    raw_parts = (
+        url.path.removeprefix("/").removesuffix("/").split("/")
+        if url.path not in {"", "/"}
+        else []
+    )
     parts = []
     for raw in raw_parts:
         if not raw or re.search(r"%(?:2f|5c)", raw, re.IGNORECASE):
@@ -125,7 +161,9 @@ def positive_number(text: str, error: PatchError) -> int:
 
 def project_name(host: str, parts: list[str]) -> str | None:
     valid_count = len(parts) >= 2 if host == "gitlab.com" else len(parts) == 2
-    if not valid_count or any(not SEGMENT.fullmatch(p) or p in {".", ".."} for p in parts):
+    if not valid_count or any(
+        not SEGMENT.fullmatch(p) or p in {".", ".."} for p in parts
+    ):
         return None
     return "/".join(parts)
 
@@ -137,7 +175,7 @@ def split_project(host: str, parts: list[str]) -> tuple[str | None, list[str]]:
         except ValueError:
             return None, []
         project = project_name(host, parts[:dash])
-        return project, parts[dash + 1:]
+        return project, parts[dash + 1 :]
     project = project_name(host, parts[:2])
     return project, parts[2:]
 
@@ -174,11 +212,20 @@ def attachment_url(number: int) -> str:
 
 def legacy_error(text: str) -> PatchError:
     if LEGACY_AUTHOR.fullmatch(text):
-        return PatchError("usage", "Legacy author shorthand is no longer accepted; use: erepo-patch add <project-url> --author <profile-url>")
+        return PatchError(
+            "usage",
+            "Legacy author shorthand is no longer accepted; use: erepo-patch add <project-url> --author <profile-url>",
+        )
     if LEGACY_PULL.fullmatch(text):
         if "/" in text:
-            return PatchError("usage", "Legacy PR commit shorthand is no longer accepted; use the full pull-request commit URL or standalone commit URL")
-        return PatchError("usage", "Legacy PR shorthand is no longer accepted; use the full pull request URL, for example https://github.com/<owner>/<project>/pull/<number>")
+            return PatchError(
+                "usage",
+                "Legacy PR commit shorthand is no longer accepted; use the full pull-request commit URL or standalone commit URL",
+            )
+        return PatchError(
+            "usage",
+            "Legacy PR shorthand is no longer accepted; use the full pull request URL, for example https://github.com/<owner>/<project>/pull/<number>",
+        )
     raise AssertionError("not a legacy selector")
 
 
@@ -203,35 +250,59 @@ def parse_patch_route(address: WebAddress, error: PatchError) -> Source | None:
             if not re.fullmatch(SHA, candidate):
                 raise error
             commit = candidate.lower()
-        elif len(selection) == 2 and selection[0] in {"changes", "commits"} and re.fullmatch(SHA, selection[1]):
+        elif (
+            len(selection) == 2
+            and selection[0] in {"changes", "commits"}
+            and re.fullmatch(SHA, selection[1])
+        ):
             commit = selection[1].lower()
         elif selection not in PRESENTATION:
             raise error
         kind = "commit" if commit else "pull"
-        label = commit_url(host, project, commit, number) if commit else pull_url(host, project, number)
-        return Source(kind, label, host=host, project=project, number=number, commit=commit)
+        label = (
+            commit_url(host, project, commit, number)
+            if commit
+            else pull_url(host, project, number)
+        )
+        return Source(
+            kind, label, host=host, project=project, number=number, commit=commit
+        )
     if len(rest) == 2 and rest[0] == "commit" and re.fullmatch(SHA, rest[1]):
         commit = rest[1].lower()
-        return Source("commit", commit_url(host, project, commit), host=host, project=project, commit=commit)
+        return Source(
+            "commit",
+            commit_url(host, project, commit),
+            host=host,
+            project=project,
+            commit=commit,
+        )
     return None
 
 
 def project_scope(address: WebAddress) -> Source | None:
     host = address.host
-    if host not in FORGE_HOSTS or (host == "gitlab.com" and "commit_id" in address.query):
+    if host not in FORGE_HOSTS or (
+        host == "gitlab.com" and "commit_id" in address.query
+    ):
         return None
     if host == "gitlab.com":
         if "-" in address.parts[2:]:
             project, rest = split_project(host, address.parts)
             if project and rest == ["merge_requests"]:
-                return Source("project", project_url(host, project), host=host, project=project)
+                return Source(
+                    "project", project_url(host, project), host=host, project=project
+                )
             return None
         project = project_name(host, address.parts)
     else:
         project, rest = split_project(host, address.parts)
         if not project or rest not in ([], ["pulls"]):
             return None
-    return Source("project", project_url(host, project), host=host, project=project) if project else None
+    return (
+        Source("project", project_url(host, project), host=host, project=project)
+        if project
+        else None
+    )
 
 
 def profile_scope(address: WebAddress) -> Source | None:
@@ -240,11 +311,16 @@ def profile_scope(address: WebAddress) -> Source | None:
     login = address.parts[0]
     if login.lower() in RESERVED_PROFILES or not LOGIN.fullmatch(login):
         return None
-    return Source("profile", profile_url(address.host, login), host=address.host, login=login)
+    return Source(
+        "profile", profile_url(address.host, login), host=address.host, login=login
+    )
 
 
 def parse_project(text: str) -> Source:
-    error = PatchError("invalid_source", "Expected a forge project URL or project pull-request list URL")
+    error = PatchError(
+        "invalid_source",
+        "Expected a forge project URL or project pull-request list URL",
+    )
     address = web_address(text, error)
     project = project_scope(address)
     if project is None:
@@ -253,7 +329,9 @@ def parse_project(text: str) -> Source:
 
 
 def parse_profile(text: str) -> Source:
-    error = PatchError("invalid_author", "Expected a same-forge public profile URL for --author")
+    error = PatchError(
+        "invalid_author", "Expected a same-forge public profile URL for --author"
+    )
     address = web_address(text, error)
     profile = profile_scope(address)
     if profile is None:
@@ -265,9 +343,17 @@ def parse_author(project_url_text: str, profile_url_text: str) -> Source:
     project = parse_project(project_url_text)
     profile = parse_profile(profile_url_text)
     if project.host != profile.host:
-        raise PatchError("invalid_author", "The project and author profile must be on the same supported forge")
-    return Source("author", f"{project.label} --author {profile.label}",
-                  host=project.host, project=project.project, login=profile.login)
+        raise PatchError(
+            "invalid_author",
+            "The project and author profile must be on the same supported forge",
+        )
+    return Source(
+        "author",
+        f"{project.label} --author {profile.label}",
+        host=project.host,
+        project=project.project,
+        login=profile.login,
+    )
 
 
 def parse_issue(text: str) -> Source:
@@ -297,15 +383,26 @@ def parse_source(text: str) -> Source:
     if address.host == BUGZILLA_HOST:
         if address.parts == ["attachment.cgi"]:
             number = positive_number(single_query(address, "id", error), error)
-            return Source("attachment", attachment_url(number), host=address.host, number=number)
+            return Source(
+                "attachment", attachment_url(number), host=address.host, number=number
+            )
         if address.parts == ["show_bug.cgi"]:
-            raise PatchError("invalid_source", "A Bugzilla bug URL identifies discussion, not patch bytes; use --link for the bug and an attachment URL for the patch")
+            raise PatchError(
+                "invalid_source",
+                "A Bugzilla bug URL identifies discussion, not patch bytes; use --link for the bug and an attachment URL for the patch",
+            )
         raise error
     patch = parse_patch_route(address, error)
     if patch is not None:
         return patch
     if project_scope(address) is not None:
-        raise PatchError("invalid_source", "A project URL does not identify one patch; choose an individual PR/MR URL or supply --author <profile-url>")
+        raise PatchError(
+            "invalid_source",
+            "A project URL does not identify one patch; choose an individual PR/MR URL or supply --author <profile-url>",
+        )
     if profile_scope(address) is not None:
-        raise PatchError("invalid_source", "A profile URL does not identify a repository; use: erepo-patch add <project-url> --author <profile-url>")
+        raise PatchError(
+            "invalid_source",
+            "A profile URL does not identify a repository; use: erepo-patch add <project-url> --author <profile-url>",
+        )
     raise error

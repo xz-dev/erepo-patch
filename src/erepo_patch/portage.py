@@ -21,7 +21,10 @@ def canonical_repo(name: str) -> str:
 def repo_path(name: str) -> Path:
     result = subprocess.run(
         ["portageq", "get_repo_path", os.environ.get("EROOT", "/"), name],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
     )
     location = Path(result.stdout.rstrip("\n"))
     if result.returncode or not location.is_absolute() or not location.is_dir():
@@ -31,8 +34,18 @@ def repo_path(name: str) -> Path:
 
 def git(path: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["git", "--no-optional-locks", "-C", os.fspath(path), "--literal-pathspecs", *args],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, **kwargs,
+        [
+            "git",
+            "--no-optional-locks",
+            "-C",
+            os.fspath(path),
+            "--literal-pathspecs",
+            *args,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        **kwargs,
     )
 
 

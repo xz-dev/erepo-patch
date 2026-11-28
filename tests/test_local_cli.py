@@ -39,12 +39,24 @@ class LocalCLI(unittest.TestCase):
 
     def cli(self, *args):
         return subprocess.run(
-            [sys.executable, "-c", "from erepo_patch.cli import main; raise SystemExit(main())", *args],
-            cwd=self.work, env=self.env, capture_output=True, text=True, check=False,
+            [
+                sys.executable,
+                "-c",
+                "from erepo_patch.cli import main; raise SystemExit(main())",
+                *args,
+            ],
+            cwd=self.work,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
         )
 
     def test_local_names_are_owned_per_repo_and_never_overwritten(self):
-        for folder, body in (("sensitive-original-folder", b"first"), ("second", b"second")):
+        for folder, body in (
+            ("sensitive-original-folder", b"first"),
+            ("second", b"second"),
+        ):
             path = self.work / folder / "Fix"
             path.parent.mkdir()
             path.write_bytes(body)
@@ -54,11 +66,18 @@ class LocalCLI(unittest.TestCase):
         (self.work / "sensitive-original-folder/Fix").unlink()
         duplicate = self.cli("--json", "gentoozh", "add", "second/Fix")
         self.assertNotEqual(duplicate.returncode, 0)
-        self.assertEqual(json.loads(duplicate.stdout)["errors"][0]["code"], "duplicate_patch")
+        self.assertEqual(
+            json.loads(duplicate.stdout)["errors"][0]["code"], "duplicate_patch"
+        )
         second = self.cli("--json", "other", "add", "second/Fix")
         self.assertEqual(second.returncode, 0, second.stderr or second.stdout)
-        self.assertNotEqual(json.loads(first.stdout)["results"][0]["id"], json.loads(second.stdout)["results"][0]["id"])
-        self.assertCountEqual([p.read_bytes() for p in self.state.rglob("Fix")], [b"first", b"second"])
+        self.assertNotEqual(
+            json.loads(first.stdout)["results"][0]["id"],
+            json.loads(second.stdout)["results"][0]["id"],
+        )
+        self.assertCountEqual(
+            [p.read_bytes() for p in self.state.rglob("Fix")], [b"first", b"second"]
+        )
         for file in self.state.rglob("*"):
             if file.is_file():
                 self.assertNotIn(b"sensitive-original-folder", file.read_bytes())
@@ -70,7 +89,9 @@ class LocalCLI(unittest.TestCase):
         entry_id = json.loads(first.stdout)["results"][0]["id"]
         registry = self.state / "registry.json"
         record = json.loads(registry.read_text())
-        last = {"baseline": {"kind": "git", "revision": record["entries"][0]["baseline"]}}
+        last = {
+            "baseline": {"kind": "git", "revision": record["entries"][0]["baseline"]}
+        }
         record["entries"][0]["last_success"] = last
         registry.write_text(json.dumps(record))
         target.write_text("different baseline\n")
@@ -84,13 +105,18 @@ class LocalCLI(unittest.TestCase):
         missing = self.cli("--json", "add", f"unused/{new_patch.name}", "--force")
         self.assertNotEqual(missing.returncode, 0)
         self.assertEqual(registry.read_bytes(), before)
-        self.assertEqual([p.read_bytes() for p in self.state.rglob(old_patch.name)], [old_patch.read_bytes()])
+        self.assertEqual(
+            [p.read_bytes() for p in self.state.rglob(old_patch.name)],
+            [old_patch.read_bytes()],
+        )
         replace = self.cli("--json", "add", str(new_patch), "--force")
         self.assertEqual(replace.returncode, 0, replace.stdout)
         self.assertEqual(json.loads(replace.stdout)["results"][0]["id"], entry_id)
         entries = json.loads(registry.read_text())["entries"]
         self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["baseline"], self.git("rev-parse", "HEAD").decode().strip())
+        self.assertEqual(
+            entries[0]["baseline"], self.git("rev-parse", "HEAD").decode().strip()
+        )
         self.assertEqual(entries[0]["last_success"], last)
         self.assertNotIn(str(new_patch.parent), registry.read_text())
         new_patch.unlink()
@@ -101,8 +127,20 @@ class LocalCLI(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.run(
-            ["git", "-C", str(self.repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-             "-c", "commit.gpgSign=false", *args], check=True, capture_output=True,
+            [
+                "git",
+                "-C",
+                str(self.repo),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
         ).stdout
 
     def commit(self):
@@ -130,9 +168,12 @@ class LocalCLI(unittest.TestCase):
         apply = self.cli("--json", "apply", "gentoozh")
         self.assertEqual(apply.returncode, 0, apply.stdout)
         self.assertEqual(target.read_text(), "after\n")
-        record, = json.loads((self.state / "registry.json").read_text())["entries"]
+        (record,) = json.loads((self.state / "registry.json").read_text())["entries"]
         evidence = record["last_success"]["baseline"]
-        self.assertEqual(evidence, {"kind": "git", "revision": self.git("rev-parse", "HEAD").decode().strip()})
+        self.assertEqual(
+            evidence,
+            {"kind": "git", "revision": self.git("rev-parse", "HEAD").decode().strip()},
+        )
 
     def test_restored_contents_still_conflict_until_registration_replaced(self):
         target, patch = self.fixture_patch()
@@ -145,7 +186,10 @@ class LocalCLI(unittest.TestCase):
         self.commit()
         failed = self.cli("--json", "apply")
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("baseline_conflict", [e["code"] for e in json.loads(failed.stdout)["errors"]])
+        self.assertIn(
+            "baseline_conflict",
+            [e["code"] for e in json.loads(failed.stdout)["errors"]],
+        )
         self.assertEqual(target.read_text(), "before\n")
         self.assertEqual(self.cli("remove", entry).returncode, 0)
         self.assertEqual(self.cli("add", patch.name).returncode, 0)
@@ -168,7 +212,10 @@ class LocalCLI(unittest.TestCase):
 
         failed = self.cli("--json", "apply")
         self.assertNotEqual(failed.returncode, 0, failed.stdout)
-        self.assertIn("baseline_conflict", [e["code"] for e in json.loads(failed.stdout)["errors"]])
+        self.assertIn(
+            "baseline_conflict",
+            [e["code"] for e in json.loads(failed.stdout)["errors"]],
+        )
         self.assertEqual(target.read_text(), "before\n")
 
     def test_strict_replay_preserves_an_untracked_patch_target(self):
@@ -181,14 +228,19 @@ class LocalCLI(unittest.TestCase):
         failed = self.cli("--json", "apply")
         self.assertEqual(target.read_text(), "before\n")
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("patch_conflict", [e["code"] for e in json.loads(failed.stdout)["errors"]])
+        self.assertIn(
+            "patch_conflict", [e["code"] for e in json.loads(failed.stdout)["errors"]]
+        )
 
     def test_live_uses_content_evidence_for_non_git_and_shallow_history(self):
         target, patch = self.fixture_patch()
         upstream = self.work / "history"
         self.repo.rename(upstream)
-        subprocess.run(["git", "clone", "--quiet", "--depth=1", upstream.as_uri(), str(self.repo)],
-                       check=True, capture_output=True)
+        subprocess.run(
+            ["git", "clone", "--quiet", "--depth=1", upstream.as_uri(), str(self.repo)],
+            check=True,
+            capture_output=True,
+        )
         for snapshot in ("shallow", "rsync-like"):
             with self.subTest(snapshot=snapshot):
                 if snapshot == "rsync-like":
@@ -206,7 +258,9 @@ class LocalCLI(unittest.TestCase):
                 applied = self.cli("--json", "apply")
                 self.assertEqual(applied.returncode, 0, applied.stdout)
                 self.assertEqual(target.read_text(), "after\n")
-                entry, = json.loads((self.state / "registry.json").read_text())["entries"]
+                (entry,) = json.loads((self.state / "registry.json").read_text())[
+                    "entries"
+                ]
                 evidence = entry["last_success"]["baseline"]
                 self.assertEqual(evidence["kind"], "content")
                 self.assertNotIn("revision", evidence)
@@ -221,7 +275,9 @@ class LocalCLI(unittest.TestCase):
         target.write_text("before\n")
         rejected = self.cli("--json", "apply")
         self.assertNotEqual(rejected.returncode, 0)
-        self.assertEqual(json.loads(rejected.stdout)["errors"][0]["code"], "patch_conflict")
+        self.assertEqual(
+            json.loads(rejected.stdout)["errors"][0]["code"], "patch_conflict"
+        )
         self.assertEqual(target.read_text(), "before\n")
 
     def test_unsafe_paths_leave_other_files_unchanged_in_live_mode(self):
@@ -232,16 +288,24 @@ class LocalCLI(unittest.TestCase):
         private = external / "private.ebuild"
         private.write_text("before\n")
         (self.repo / "linked").symlink_to(external, target_is_directory=True)
-        for unsafe in ("linked/private.ebuild", "../outside/private.ebuild", ".git/config"):
+        for unsafe in (
+            "linked/private.ebuild",
+            "../outside/private.ebuild",
+            ".git/config",
+        ):
             with self.subTest(path=unsafe):
-                change = (f"diff --git a/{unsafe} b/{unsafe}\n--- a/{unsafe}\n+++ b/{unsafe}\n"
-                          "@@ -1 +1 @@\n-before\n+after\n").encode()
+                change = (
+                    f"diff --git a/{unsafe} b/{unsafe}\n--- a/{unsafe}\n+++ b/{unsafe}\n"
+                    "@@ -1 +1 @@\n-before\n+after\n"
+                ).encode()
                 patch.write_bytes(clean + change)
                 added = self.cli("--json", "add", patch.name, "--live")
                 self.assertEqual(added.returncode, 0, added.stdout)
                 rejected = self.cli("--json", "apply")
                 self.assertNotEqual(rejected.returncode, 0)
-                self.assertEqual(json.loads(rejected.stdout)["errors"][0]["code"], "unsafe_path")
+                self.assertEqual(
+                    json.loads(rejected.stdout)["errors"][0]["code"], "unsafe_path"
+                )
                 self.assertEqual(target.read_text(), "before\n")
                 self.assertEqual(private.read_text(), "before\n")
                 entry = json.loads(added.stdout)["results"][0]["id"]
@@ -253,7 +317,9 @@ class LocalCLI(unittest.TestCase):
         target.write_text("left   right\n")
         self.commit()
         patch = self.work / "Fix"
-        patch.write_text("--- plain.ebuild\n+++ plain.ebuild\n@@ -1 +1 @@\n-left right\n+replacement\n")
+        patch.write_text(
+            "--- plain.ebuild\n+++ plain.ebuild\n@@ -1 +1 @@\n-left right\n+replacement\n"
+        )
         options = "--patch-args=-p0 -l -F 0"
         added = self.cli("--json", "add", patch.name, options)
         self.assertEqual(added.returncode, 0, added.stdout)
@@ -263,22 +329,34 @@ class LocalCLI(unittest.TestCase):
         self.commit()
         rejected = self.cli("--json", "apply")
         self.assertNotEqual(rejected.returncode, 0)
-        self.assertEqual(json.loads(rejected.stdout)["errors"][0]["code"], "baseline_conflict")
+        self.assertEqual(
+            json.loads(rejected.stdout)["errors"][0]["code"], "baseline_conflict"
+        )
         refreshed = self.cli("--json", "add", patch.name, "--force", options)
         self.assertEqual(refreshed.returncode, 0, refreshed.stdout)
         index = self.state / "registry.json"
         before = index.read_bytes()
-        for option in ("-p0 -F", "-p0 -d /", "-o file", "-i input", "-l ; echo forbidden"):
+        for option in (
+            "-p0 -F",
+            "-p0 -d /",
+            "-o file",
+            "-i input",
+            "-l ; echo forbidden",
+        ):
             with self.subTest(option=option):
-                failed = self.cli("--json", "add", patch.name, "--force", "--patch-args=" + option)
+                failed = self.cli(
+                    "--json", "add", patch.name, "--force", "--patch-args=" + option
+                )
                 self.assertNotEqual(failed.returncode, 0)
-                self.assertEqual(json.loads(failed.stdout)["errors"][0]["code"], "patch_args")
+                self.assertEqual(
+                    json.loads(failed.stdout)["errors"][0]["code"], "patch_args"
+                )
                 self.assertEqual(index.read_bytes(), before)
         patch.unlink()
         applied = self.cli("--json", "apply")
         self.assertEqual(applied.returncode, 0, applied.stdout)
         self.assertEqual(target.read_text(), "replacement\n")
-        entry, = json.loads(index.read_bytes())["entries"]
+        (entry,) = json.loads(index.read_bytes())["entries"]
         self.assertEqual(entry["patch_args"], ["-p0", "-l", "-F", "0"])
 
     def test_gnu_hunk_failure_never_publishes_rejects_or_partial_changes(self):
@@ -286,15 +364,25 @@ class LocalCLI(unittest.TestCase):
         second = self.repo / "second.ebuild"
         second.write_text("second original\n")
         self.commit()
-        patch.write_bytes(patch.read_bytes() + b"diff --git a/second.ebuild b/second.ebuild\n--- a/second.ebuild\n"
-                          b"+++ b/second.ebuild\n@@ -1 +1 @@\n-wrong\n+second patched\n")
-        self.assertEqual(self.cli("add", patch.name, "--patch-args=-p1 -F 0").returncode, 0)
+        patch.write_bytes(
+            patch.read_bytes()
+            + b"diff --git a/second.ebuild b/second.ebuild\n--- a/second.ebuild\n"
+            b"+++ b/second.ebuild\n@@ -1 +1 @@\n-wrong\n+second patched\n"
+        )
+        self.assertEqual(
+            self.cli("add", patch.name, "--patch-args=-p1 -F 0").returncode, 0
+        )
         rejected = self.cli("--json", "apply")
         self.assertNotEqual(rejected.returncode, 0)
-        self.assertEqual(json.loads(rejected.stdout)["errors"][0]["code"], "patch_conflict")
+        self.assertEqual(
+            json.loads(rejected.stdout)["errors"][0]["code"], "patch_conflict"
+        )
         self.assertEqual(target.read_text(), "before\n")
         self.assertEqual(second.read_text(), "second original\n")
-        self.assertEqual(sorted(p.name for p in self.repo.iterdir()), [".git", "package.ebuild", "second.ebuild"])
+        self.assertEqual(
+            sorted(p.name for p in self.repo.iterdir()),
+            [".git", "package.ebuild", "second.ebuild"],
+        )
 
     def test_apply_uses_registration_order_and_force_moves_entry_to_tail(self):
         self.git("init", "-qb", "target")
@@ -314,7 +402,10 @@ class LocalCLI(unittest.TestCase):
         self.assertEqual(self.cli("other", "add", "b", "--live").returncode, 0)
         first = self.cli("--json", "apply", "gentoozh")
         self.assertEqual(first.returncode, 0, first.stdout)
-        self.assertEqual([r["id"] for r in json.loads(first.stdout)["results"]], [ids[n] for n in "abc"])
+        self.assertEqual(
+            [r["id"] for r in json.loads(first.stdout)["results"]],
+            [ids[n] for n in "abc"],
+        )
         registry = self.state / "registry.json"
         previous = registry.read_bytes()
         self.assertNotEqual(self.cli("add", "b").returncode, 0)
@@ -325,7 +416,10 @@ class LocalCLI(unittest.TestCase):
         self.assertEqual(json.loads(refreshed.stdout)["results"][0]["id"], ids["b"])
         second = self.cli("--json", "apply", "gentoo-zh")
         self.assertEqual(second.returncode, 0, second.stdout)
-        self.assertEqual([r["id"] for r in json.loads(second.stdout)["results"]], [ids[n] for n in "acb"])
+        self.assertEqual(
+            [r["id"] for r in json.loads(second.stdout)["results"]],
+            [ids[n] for n in "acb"],
+        )
 
     def test_forced_replacement_can_replay_over_previous_owned_copy(self):
         target, patch = self.fixture_patch()
@@ -365,14 +459,22 @@ class LocalCLI(unittest.TestCase):
         stat = target.stat()
         second_run = self.cli("--json", "apply")
         self.assertEqual(second_run.returncode, 0, second_run.stdout)
-        self.assertEqual([r["status"] for r in json.loads(second_run.stdout)["results"]], ["unchanged", "unchanged"])
-        self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns), (stat.st_ino, stat.st_mtime_ns))
+        self.assertEqual(
+            [r["status"] for r in json.loads(second_run.stdout)["results"]],
+            ["unchanged", "unchanged"],
+        )
+        self.assertEqual(
+            (target.stat().st_ino, target.stat().st_mtime_ns),
+            (stat.st_ino, stat.st_mtime_ns),
+        )
         self.assertEqual(target.read_bytes(), result)
         make_patch(first, 3, "patch A revised")
         self.assertEqual(self.cli("add", first.name, "--force").returncode, 0)
         updated = self.cli("--json", "apply")
         self.assertEqual(updated.returncode, 0, updated.stdout)
-        self.assertEqual([r["source"] for r in json.loads(updated.stdout)["results"]], ["B", "A"])
+        self.assertEqual(
+            [r["source"] for r in json.loads(updated.stdout)["results"]], ["B", "A"]
+        )
         self.assertIn("# patch A revised", target.read_text())
         self.assertIn("# patch B", target.read_text())
         target.write_text(target.read_text() + "# hand-written change\n")
@@ -386,7 +488,9 @@ class LocalCLI(unittest.TestCase):
         revert = self.work / "Revert"
         target.write_text("after\n")
         original_diff = first.read_bytes()
-        revert.write_bytes(original_diff.replace(b"-before\n+after\n", b"-after\n+before\n"))
+        revert.write_bytes(
+            original_diff.replace(b"-before\n+after\n", b"-after\n+before\n")
+        )
         target.write_text("before\n")
         for source in (first, revert):
             self.assertEqual(self.cli("add", source.name).returncode, 0)
@@ -396,9 +500,14 @@ class LocalCLI(unittest.TestCase):
             result = self.cli("--json", "apply")
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertEqual(target.read_text(), expected)
-            self.assertEqual([row["status"] for row in json.loads(result.stdout)["results"]],
-                             ["unchanged"] * len(json.loads(result.stdout)["results"]))
-            self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+            self.assertEqual(
+                [row["status"] for row in json.loads(result.stdout)["results"]],
+                ["unchanged"] * len(json.loads(result.stdout)["results"]),
+            )
+            self.assertEqual(
+                (target.stat().st_ino, target.stat().st_mtime_ns),
+                (before.st_ino, before.st_mtime_ns),
+            )
 
         replay_without_writes("before\n")
         replay_without_writes("before\n")
@@ -412,14 +521,19 @@ class LocalCLI(unittest.TestCase):
         target, first = self.fixture_patch()
         target.write_text("after\n")
         second = self.work / "Second"
-        second.write_bytes(first.read_bytes().replace(b"-before\n+after\n", b"-after\n+composed\n"))
+        second.write_bytes(
+            first.read_bytes().replace(b"-before\n+after\n", b"-after\n+composed\n")
+        )
         target.write_text("before\n")
         self.assertEqual(self.cli("add", first.name).returncode, 0)
         added = self.cli("--json", "add", second.name)
         self.assertEqual(added.returncode, 0, added.stdout)
         self.assertEqual(self.cli("apply").returncode, 0)
         self.assertEqual(target.read_text(), "composed\n")
-        self.assertEqual(self.cli("remove", json.loads(added.stdout)["results"][0]["id"]).returncode, 0)
+        self.assertEqual(
+            self.cli("remove", json.loads(added.stdout)["results"][0]["id"]).returncode,
+            0,
+        )
         first.write_bytes(first.read_bytes().replace(b"+after\n", b"+updated\n"))
         self.assertEqual(self.cli("add", first.name, "--force").returncode, 0)
 
@@ -435,7 +549,9 @@ class LocalCLI(unittest.TestCase):
         rejected = self.cli("--json", "apply")
         self.assertNotEqual(rejected.returncode, 0)
         report = json.loads(rejected.stdout)
-        self.assertEqual([row["status"] for row in report["results"]], ["failed", "applied"])
+        self.assertEqual(
+            [row["status"] for row in report["results"]], ["failed", "applied"]
+        )
         self.assertEqual(report["errors"][0]["code"], "patch_conflict")
         self.assertEqual(target.read_text(), "composed\n")
         self.assertEqual(other.read_text(), "applied independently\n")
@@ -450,32 +566,48 @@ class LocalCLI(unittest.TestCase):
             target.write_text(base.replace(old, name))
             (self.work / name).write_bytes(self.git("diff", "-U1", "--", target.name))
             target.write_text(base)
-            self.assertEqual(self.cli("add", name, "--patch-args=-p1 -F 1").returncode, 0)
+            self.assertEqual(
+                self.cli("add", name, "--patch-args=-p1 -F 1").returncode, 0
+            )
         first = self.cli("--json", "apply")
         self.assertEqual(first.returncode, 0, first.stdout)
         self.assertEqual(target.read_text(), "first\nA\nB\nfourth\n")
-        self.assertEqual(self.cli("add", "A", "--force", "--patch-args=-p1 -F 1").returncode, 0)
+        self.assertEqual(
+            self.cli("add", "A", "--force", "--patch-args=-p1 -F 1").returncode, 0
+        )
         before = target.stat()
         reordered = self.cli("--json", "apply")
         self.assertEqual(reordered.returncode, 0, reordered.stdout)
-        self.assertEqual([row["source"] for row in json.loads(reordered.stdout)["results"]], ["B", "A"])
+        self.assertEqual(
+            [row["source"] for row in json.loads(reordered.stdout)["results"]],
+            ["B", "A"],
+        )
         self.assertEqual(target.read_text(), "first\nA\nB\nfourth\n")
-        self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertEqual(
+            (target.stat().st_ino, target.stat().st_mtime_ns),
+            (before.st_ino, before.st_mtime_ns),
+        )
 
     def test_overlapping_independent_entries_do_not_undo_first_success(self):
         target, first = self.fixture_patch()
         second = self.work / "Overlap"
-        second.write_bytes(first.read_bytes().replace(b"+after\n", b"+overwrite first result\n"))
+        second.write_bytes(
+            first.read_bytes().replace(b"+after\n", b"+overwrite first result\n")
+        )
         for source in (first, second):
             self.assertEqual(self.cli("add", source.name).returncode, 0)
         replay = self.cli("--json", "apply")
         self.assertNotEqual(replay.returncode, 0)
         report = json.loads(replay.stdout)
-        self.assertEqual([row["status"] for row in report["results"]], ["applied", "failed"])
+        self.assertEqual(
+            [row["status"] for row in report["results"]], ["applied", "failed"]
+        )
         self.assertEqual(report["errors"][0]["code"], "patch_conflict")
         self.assertEqual(target.read_text(), "after\n")
 
-    def test_failed_second_hunk_does_not_publish_first_or_overwrite_success_record(self):
+    def test_failed_second_hunk_does_not_publish_first_or_overwrite_success_record(
+        self,
+    ):
         target, patch = self.fixture_patch()
         other = self.repo / "second.ebuild"
         other.write_text("second original\n")
@@ -484,15 +616,20 @@ class LocalCLI(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stdout)
         self.assertEqual(self.cli("apply").returncode, 0)
         registry = self.state / "registry.json"
-        original, = json.loads(registry.read_text())["entries"]
-        patch.write_bytes(patch.read_bytes() + b"diff --git a/second.ebuild b/second.ebuild\n--- a/second.ebuild\n"
-                          b"+++ b/second.ebuild\n@@ -1 +1 @@\n-does not match\n+second patched\n")
+        (original,) = json.loads(registry.read_text())["entries"]
+        patch.write_bytes(
+            patch.read_bytes()
+            + b"diff --git a/second.ebuild b/second.ebuild\n--- a/second.ebuild\n"
+            b"+++ b/second.ebuild\n@@ -1 +1 @@\n-does not match\n+second patched\n"
+        )
         self.assertEqual(self.cli("add", patch.name, "--force").returncode, 0)
         previous = registry.read_bytes()
         rejected = self.cli("--json", "apply")
         self.assertNotEqual(rejected.returncode, 0)
-        self.assertEqual(json.loads(rejected.stdout)["errors"][0]["code"], "patch_conflict")
-        retained, = json.loads(registry.read_text())["entries"]
+        self.assertEqual(
+            json.loads(rejected.stdout)["errors"][0]["code"], "patch_conflict"
+        )
+        (retained,) = json.loads(registry.read_text())["entries"]
         self.assertEqual(retained["last_success"], original["last_success"])
         self.assertEqual(registry.read_bytes(), previous)
         self.assertEqual(target.read_text(), "after\n")
@@ -504,7 +641,9 @@ class LocalCLI(unittest.TestCase):
         self.assertEqual(self.cli("add", patch.name).returncode, 0)
         failed = self.cli("--json", "apply")
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("patch_conflict", [e["code"] for e in json.loads(failed.stdout)["errors"]])
+        self.assertIn(
+            "patch_conflict", [e["code"] for e in json.loads(failed.stdout)["errors"]]
+        )
         self.assertEqual(target.read_text(), "before\n")
 
     def test_strict_replay_checks_add_delete_and_both_rename_paths(self):
@@ -532,8 +671,13 @@ class LocalCLI(unittest.TestCase):
                 self.commit()
                 replay = self.cli("--json", "apply")
                 self.assertNotEqual(replay.returncode, 0)
-                self.assertEqual(json.loads(replay.stdout)["errors"][0]["code"], "baseline_conflict")
-                self.assertEqual((self.repo / changed).read_text(), "upstream changed independently\n")
+                self.assertEqual(
+                    json.loads(replay.stdout)["errors"][0]["code"], "baseline_conflict"
+                )
+                self.assertEqual(
+                    (self.repo / changed).read_text(),
+                    "upstream changed independently\n",
+                )
                 self.assertEqual(self.cli("remove", name).returncode, 0)
         self.git("reset", "--hard", original)
         self.assertEqual(self.cli("add", patch.name).returncode, 0)
@@ -552,7 +696,10 @@ class LocalCLI(unittest.TestCase):
         before = (self.state / "registry.json").read_bytes()
         self.assertEqual(self.cli("add", patch.name, "--force").returncode, 2)
         self.assertEqual((self.state / "registry.json").read_bytes(), before)
-        self.assertEqual((self.state / "patches" / "gentoo-zh" / patch.name).read_bytes(), patch.read_bytes())
+        self.assertEqual(
+            (self.state / "patches" / "gentoo-zh" / patch.name).read_bytes(),
+            patch.read_bytes(),
+        )
 
     def test_add_requires_a_configured_destination(self):
         result = self.cli("--json", "missing", "add", "Fix")

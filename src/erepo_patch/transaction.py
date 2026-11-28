@@ -29,7 +29,10 @@ def journal_path(store: Registry) -> Path:
 
 def rollback(location: Path, journal: dict) -> None:
     if head(location) != journal["revision"]:
-        raise PatchError("recovery_required", "Repository revision changed during an interrupted replay")
+        raise PatchError(
+            "recovery_required",
+            "Repository revision changed during an interrupted replay",
+        )
     restore = []
     for name, versions in journal["changes"].items():
         old, written = decode(versions["before"]), decode(versions["after"])
@@ -37,7 +40,10 @@ def rollback(location: Path, journal: dict) -> None:
         if current == old:
             continue
         if current != written:
-            raise PatchError("recovery_required", f"{name!r} changed after interrupted replay; refusing to undo it")
+            raise PatchError(
+                "recovery_required",
+                f"{name!r} changed after interrupted replay; refusing to undo it",
+            )
         restore.append((name, old, current))
     for name, old, expected in reversed(restore):
         if replay.read_path(location, name) != expected:
@@ -52,33 +58,63 @@ def recover(store: Registry, locate, scope: str | None = None) -> None:
     try:
         journal = json.loads(path.read_text())
         if scope is not None and journal["repo"] != scope:
-            raise PatchError("recovery_required", f"Finish recovery for {journal['repo']!r} before applying another repository")
+            raise PatchError(
+                "recovery_required",
+                f"Finish recovery for {journal['repo']!r} before applying another repository",
+            )
         if "entry" in journal:
-            committed = any(e["id"] == journal["entry"] and e.get("last_success", {}).get("transaction") == journal["id"]
-                            for e in store.replay_records())
+            committed = any(
+                e["id"] == journal["entry"]
+                and e.get("last_success", {}).get("transaction") == journal["id"]
+                for e in store.replay_records()
+            )
         else:
-            committed = store.queues.get(journal["repo"], {}).get("transaction") == journal["id"]
+            committed = (
+                store.queues.get(journal["repo"], {}).get("transaction")
+                == journal["id"]
+            )
         if not committed:
             rollback(locate(journal["repo"]), journal)
         path.unlink()
     except (PatchError, ValueError, OSError, KeyError, TypeError) as error:
-        raise PatchError("recovery_required", f"Interrupted replay retained in {path}: {error}") from error
+        raise PatchError(
+            "recovery_required", f"Interrupted replay retained in {path}: {error}"
+        ) from error
 
 
-def publish(location: Path, store: Registry, repo: str, revision: str | None, before: dict, after: dict,
-            receipts: dict, successes: list[tuple[dict, dict]]) -> None:
+def publish(
+    location: Path,
+    store: Registry,
+    repo: str,
+    revision: str | None,
+    before: dict,
+    after: dict,
+    receipts: dict,
+    successes: list[tuple[dict, dict]],
+) -> None:
     path = journal_path(store)
     if path.exists():
-        raise PatchError("recovery_required", f"Previous replay still requires recovery: {path}")
-    changes = {name: {"before": encode(before[name]), "after": encode(result)}
-               for name, result in after.items() if before[name] != result}
-    if head(location) != revision or any(replay.read_path(location, name) != before[name] for name in after):
-        raise PatchError("patch_conflict", "Repository changed while staging the patch queue")
+        raise PatchError(
+            "recovery_required", f"Previous replay still requires recovery: {path}"
+        )
+    changes = {
+        name: {"before": encode(before[name]), "after": encode(result)}
+        for name, result in after.items()
+        if before[name] != result
+    }
+    if head(location) != revision or any(
+        replay.read_path(location, name) != before[name] for name in after
+    ):
+        raise PatchError(
+            "patch_conflict", "Repository changed while staging the patch queue"
+        )
     original = store.queues.get(repo)
     updates = []
     for entry, success in successes:
         previous = entry.get("last_success")
-        if previous is None or any(previous.get(key) != value for key, value in success.items()):
+        if previous is None or any(
+            previous.get(key) != value for key, value in success.items()
+        ):
             updates.append((entry, previous, success))
     if not changes and not updates and receipts == (original or {}).get("files", {}):
         return
@@ -89,7 +125,9 @@ def publish(location: Path, store: Registry, repo: str, revision: str | None, be
     try:
         for name in changes:
             if replay.read_path(location, name) != before[name]:
-                raise PatchError("patch_conflict", f"{name!r} changed before publication")
+                raise PatchError(
+                    "patch_conflict", f"{name!r} changed before publication"
+                )
             replay.write_path(location, name, after[name])
         for entry, _, success in updates:
             entry["last_success"] = {**success, "transaction": token}
